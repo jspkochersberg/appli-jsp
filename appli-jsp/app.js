@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.3 (étapes 1 et 2 : planning, soirée, présences, fiche de suivi, délégations, utilisateurs)
+/* Gestion section JSP — v1.4 (étapes 1 à 3 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -65,6 +65,8 @@
       return;
     }
     if (m === 'eval') {
+      if (op.action === 'seance.livret') livretEnvoye(op, rep);
+      if (op.action === 'livret.reporter' && S.dataE && S.dataE.report) { const c = new Set(op.donnees.cles); S.dataE.report = S.dataE.report.filter(l => !l.cles.some(k => c.has(k))); }
       if (op.action === 'seance.presences') { const o = ongletParId(meta.onglet), p = o && o.p[meta.niveau]; if (p && p.enAttente === op.cle) { p.enAttente = null; p.envoye = new Date().toISOString(); } }
       return;
     }
@@ -87,6 +89,7 @@
     if (!o) return;
     if (op.action === 'fiche.archiver') o.archiveEnAttente = null;
     if (op.action === 'seance.presences' && o.p[meta.niveau]) { o.p[meta.niveau].enAttente = null; o.p[meta.niveau].modifie = true; }
+    if (op.action === 'seance.livret' && o.l && o.l[meta.niveau]) o.l[meta.niveau].enAttente = null;
   }
 
   async function synchroniser() {
@@ -218,6 +221,12 @@
     if (aRole('NIV') && moi().niveaux.indexOf(niv) >= 0) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Présences') >= 0 && g.niveaux.indexOf(niv) >= 0);
   }
+  function droitLivret(date, niv) {
+    if (aRole('PEDA')) return true;
+    if (aRole('NIV') && moi().niveaux.indexOf(niv) >= 0) return true;
+    return mesDeleg().some(g => g.date === date && g.droits.indexOf('Livret') >= 0 && g.niveaux.indexOf(niv) >= 0);
+  }
+  const niveauxSuivis = () => (S.dataE && S.dataE.droitsLivret ? S.dataE.droitsLivret.niveaux : []);
   const droitSoiree = () => (apiOk('fiche') || apiOk('eval')) && (aRole('PEDA') || aRole('NIV') || mesDeleg().length > 0);
 
   /** Cours du serveur + modifications pas encore envoyées (affichées comme « envoi en attente »). */
@@ -254,11 +263,13 @@
     const nbVal = dr.valider ? coursAffiches().filter(c => c.statut === ST.ATT).length : 0;
     const nbNotif = (d.notifs || []).filter(n => !n.lu).length;
     if (vue === 'soiree' && !droitSoiree()) vue = 'planning';
+    if (vue === 'jsp' && !niveauxSuivis().length) vue = 'planning';
     let contenu = '';
     if (vue === 'valider' && dr.valider) contenu = vueValider();
     else if (vue === 'notifs') contenu = vueNotifs();
     else if (vue === 'profil') contenu = vueProfil();
     else if (vue === 'soiree') contenu = vueSoiree();
+    else if (vue === 'jsp') contenu = vueJsp();
     else { vue = 'planning'; contenu = vuePlanning(); }
     const onglet = (id, ico, lib, n) => '<button data-act="vue" data-v="' + id + '" class="' + (vue === id ? 'actif' : '') + '"><span class="ico">' + ico +
       '</span>' + lib + (n ? '<span class="pastille">' + n + '</span>' : '') + '</button>';
@@ -266,9 +277,10 @@
     app.innerHTML =
       '<div class="haut" id="haut"><header class="entete"><h1>' + esc(d.section || 'Gestion section JSP') + '</h1><div class="sous">' + esc(d.user.nom) + '</div></header>' +
       '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
-      '<main class="' + (vue === 'soiree' ? 'large' : '') + '">' + contenu + '</main>' +
+      '<main class="' + (vue === 'soiree' || vue === 'jsp' ? 'large' : '') + '">' + contenu + '</main>' +
       (vue === 'planning' && dr.proposer ? '<button class="fab" data-act="nouveau">＋ Cours</button>' : '') +
       '<nav class="nav">' + onglet('planning', '📅', 'Planning') + (droitSoiree() ? onglet('soiree', '📝', 'Soirée') : '') +
+      (niveauxSuivis().length ? onglet('jsp', '🎓', 'JSP', S.dataE && S.dataE.apc ? S.dataE.apc.filter(a => a.statut === 'À planifier').map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length : 0) : '') +
       (dr.valider ? onglet('valider', '✅', 'À valider', nbVal) : '') +
       onglet('notifs', '🔔', 'Notifs', nbNotif) + onglet('profil', '👤', 'Profil') + '</nav>';
     window.scrollTo(0, y);
@@ -354,7 +366,7 @@
   function vueNotifs() {
     const l = S.data.notifs || [];
     if (!l.length) return '<div class="vide">Aucune notification ces 60 derniers jours.</div>';
-    return l.map(n => '<button class="notif' + (n.lu ? '' : ' nonlu') + '" data-act="notif" data-n="' + (n.n || '') + '"><div class="quand">' + esc(quand(n.date)) + '</div>' + esc(n.texte) + '</button>').join('');
+    return l.map(n => '<button class="notif' + (n.lu ? '' : ' nonlu') + '" data-act="notif" data-type="' + esc(n.type) + '" data-n="' + (n.n || '') + '"><div class="quand">' + esc(quand(n.date)) + '</div>' + esc(n.texte) + '</button>').join('');
   }
 
   const ROLES_LIB = { PEDA: 'Responsable pédagogique', PLAN: 'Responsable planning', NIV: 'Responsable de niveau', ENC: 'Encadrant', RENF: 'Renfort' };
@@ -479,8 +491,9 @@
       (x.archive ? ' ✓' : x.archiveEnAttente ? ' ⏳' : '') + '</button>').join('') +
       (so.onglets.length < MAX_ONGLETS ? '<button class="tab plus" data-act="ajouteronglet" aria-label="Ajouter un onglet">＋</button>' : '');
     const lv = niveauxDe(o.niveau), peutF = droitFiche(so.date, o.niveau), presOk = lv.some(n => droitPres(so.date, n));
-    if (o.section === 'fiche' && !peutF && presOk) o.section = 'presences';
-    if (o.section === 'presences' && !presOk && peutF) o.section = 'fiche';
+    const livOk = !!(S.dataE && S.dataE.ref) && lv.some(n => droitLivret(so.date, n));
+    const dispo = [presOk && 'presences', livOk && 'livret', peutF && 'fiche'].filter(Boolean);
+    if (dispo.length && dispo.indexOf(o.section) < 0) o.section = dispo[0];
     const verrou = !!(o.archive || o.archiveEnAttente);
     return bascule +
       '<div class="soiree-tete"><div><b>Soirée du ' + esc(dateLongue(so.date)) + '</b><div class="petit">' + so.onglets.length + ' fiche(s) · enregistré sur cet appareil à chaque modification</div></div>' +
@@ -492,9 +505,10 @@
       (o.archive ? '<div class="bandeau-ok">✓ Fiche de suivi ' + esc(o.niveau) + ' archivée · ' + esc(o.archive.id) + ' · ' + esc(quand(o.archive.quand)) + '</div>'
         : o.archiveEnAttente ? '<div class="bandeau-att">⏳ Fiche ' + esc(o.niveau) + ' prête : archivage dès que le réseau revient</div>' : '') +
       '<div class="filtres">' + (presOk ? '<button class="puce' + (o.section === 'presences' ? ' actif' : '') + '" data-act="section" data-v="presences">Présences et suivi des JSP</button>' : '') +
+      (livOk ? '<button class="puce' + (o.section === 'livret' ? ' actif' : '') + '" data-act="section" data-v="livret">Livret fédéral' + (livretAEnvoyer(o) ? ' •' : '') + '</button>' : '') +
       (peutF ? '<button class="puce' + (o.section === 'fiche' ? ' actif' : '') + '" data-act="section" data-v="fiche">Fiche de suivi</button>' : '') + '</div>' +
-      (!presOk && !peutF ? '<div class="alerte">Tu n\'as pas de droit sur ' + esc(o.niveau) + ' ce jour-là.</div>' :
-        o.section === 'fiche' ? vueFiche(o) : vuePresences(o));
+      (!dispo.length ? '<div class="alerte">Tu n\'as pas de droit sur ' + esc(o.niveau) + ' ce jour-là.</div>' :
+        o.section === 'fiche' ? vueFiche(o) : o.section === 'livret' ? vueLivret(o) : vuePresences(o));
   }
 
   /* ----- Préparation d'une soirée ----- */
@@ -562,13 +576,13 @@
   function nouvelOnglet(date, niveau, base) {
     const f = base || preremplir(ficheVide(), date, niveau);
     const lv = niveauxDe(niveau);
-    return { id: uuid(), niveau: niveau, section: lv.some(n => droitPres(date, n)) ? 'presences' : 'fiche', f: f, p: {}, archive: null, archiveEnAttente: null };
+    return { id: uuid(), niveau: niveau, section: lv.some(n => droitPres(date, n)) ? 'presences' : lv.some(n => droitLivret(date, n)) ? 'livret' : 'fiche', f: f, p: {}, l: {}, archive: null, archiveEnAttente: null };
   }
 
   function ongletActif() { return S.soiree && ongletParId(S.soiree.actif); }
 
   function ongletModifie(o) {
-    const pres = Object.values(o.p || {}).some(p => p.modifie || p.enAttente);
+    const pres = Object.values(o.p || {}).some(p => p.modifie || p.enAttente) || livretAEnvoyer(o) > 0;
     return !o.archive && (pres || JSON.stringify(o.f) !== JSON.stringify(preremplir(ficheVide(), S.soiree.date, o.niveau)));
   }
 
@@ -579,7 +593,7 @@
     const cours = (S.data.cours || []).filter(c => c.date === date && c.statut !== ST.REV && cyclesDe(c.tranche).indexOf(niv) >= 0);
     const lignes = {};
     jspDuNiveau(niv).forEach(j => lignes[j.id] = ligneDefaut());
-    if (srv) srv.lignes.forEach(l => { lignes[l.jid] = Object.assign(ligneDefaut(), { disc: '', motiv: '' }, l); });
+    if (srv) srv.lignes.forEach(l => { lignes[l.jid] = Object.assign(ligneDefaut(), { disc: '', motiv: '' }, l); lignes[l.jid].icp = icpAffiche(l.icp); });
     o.p[niv] = { type: 'Cours / manœuvre', intitule: cours.map(c => c.theme).filter((x, i, a) => a.indexOf(x) === i).join(' + '), lignes: lignes,
       envoye: srv ? 'serveur' : null, modifie: false, enAttente: null };
     return o.p[niv];
@@ -593,7 +607,18 @@
     return '<div class="jsp" id="jsp-' + niv + '-' + esc(j.id) + '"><div class="jsp-haut"><span class="nom">' + esc(j.label) + '</span><div class="seg">' + seg + '</div></div>' +
       (l.pres !== 'Présent' ? '<input class="petit-champ" data-pl="presObs" data-niv="' + niv + '" data-jid="' + esc(j.id) + '" value="' + esc(l.presObs) + '" placeholder="Motif (facultatif)">' : '') +
       (l.pres !== 'Absent' ? '<div class="notes"><span class="grp"><span>Discipline</span>' + notes('disc') + '</span><span class="grp"><span>Motivation</span>' + notes('motiv') + '</span></div>' : '') +
+      (estICP(o.p[niv] && o.p[niv].type) && l.pres !== 'Absent' ? blocICP(niv, j, l) : '') +
       '<input class="petit-champ" data-pl="rem" data-niv="' + niv + '" data-jid="' + esc(j.id) + '" value="' + esc(l.rem) + '" placeholder="Remarque (facultatif)"></div>';
+  }
+  const ICP = [['ICP_LL', 'Luc Léger', 'palier'], ['ICP_COOP', 'Cooper', 'm'], ['ICP_POMP', 'Pompes', 'nb'], ['ICP_TRAC', 'Tractions', 'nb'], ['ICP_KILLY', 'Killy', 'm:s'], ['ICP_GAIN', 'Gainage', 'm:s']];
+  const estICP = t => /ICP/i.test(String(t || ''));
+  const mmss = x => x === '' || x == null || isNaN(x) ? '' : Math.floor(x / 60) + ':' + pad(Math.round(x) % 60);
+  function icpAffiche(v) { const o = {}; ICP.forEach(k => { const x = v ? v[k[0]] : ''; o[k[0]] = x === '' || x == null ? '' : k[2] === 'm:s' ? mmss(Number(x)) : String(x); }); return o; }
+  function blocICP(niv, j, l) {
+    const v = l.icp || {};
+    return '<div class="icp">' + ICP.map(k => '<label><span>' + k[1] + ' <i>' + k[2] + '</i></span><input data-icp="' + k[0] + '" data-niv="' + niv + '" data-jid="' + esc(j.id) + '" value="' + esc(v[k[0]] || '') + '"' +
+      ' inputmode="' + (k[2] === 'm:s' ? 'text' : 'decimal') + '" placeholder="' + (k[2] === 'm:s' ? '1:25' : '—') + '"></label>').join('') +
+      '<input class="petit-champ" data-pl="icpObs" data-niv="' + niv + '" data-jid="' + esc(j.id) + '" value="' + esc(l.icpObs || '') + '" placeholder="Observation ICP (facultatif)"></div>';
   }
 
   function vuePresences(o) {
@@ -810,6 +835,263 @@
         '<div class="btns"><button class="btn principal" data-act="erratum" data-id="' + esc(id) + '">Ajouter l\'erratum</button></div>' : '') + '</div>');
   }
 
+  /* ================= LIVRET FÉDÉRAL (soirée) ================= */
+  const RES = ['A', 'EVA', 'NA'], RES_LIB = { A: 'Acquis', EVA: 'En voie d\'acquisition', NA: 'Non acquis' };
+  let lvMode = 'noter', lvQ = '', lvFermees = new Set(), evMemo = null, evMemoSrc = null;
+
+  /** Dernière évaluation connue : « JSP|ligne|niveau » → [résultat, date, nb d'évaluations, observation, encadrant]. */
+  function evIdx() {
+    if (evMemoSrc === S.dataE && evMemo) return evMemo;
+    evMemo = {}; evMemoSrc = S.dataE;
+    const e = (S.dataE && S.dataE.evals) || {};
+    Object.keys(e).forEach(jid => e[jid].forEach(x => { evMemo[jid + '|' + x[0] + '|' + x[1]] = [x[2], x[3], x[4], x[5], x[6]]; }));
+    return evMemo;
+  }
+  function refNiveau(niv) { const d = String(niv).slice(3); return ((S.dataE && S.dataE.ref) || []).filter(i => i.niv.indexOf(d) >= 0).sort((a, b) => a.ordre - b.ordre); }
+  function nomCourt(j) { return (j.prenom || '') + ' ' + String(j.nom || '').trim().charAt(0).toUpperCase() + '.'; }
+  function livretAEnvoyer(o) { let n = 0; Object.values(o.l || {}).forEach(l => Object.values(l.cells).forEach(c => { if (c.modifie) n++; })); return n; }
+
+  /** État du livret du soir pour un niveau : résultats du serveur + modifications faites sur cet appareil. */
+  function initLivret(o, niv) {
+    o.l = o.l || {};
+    const L = o.l[niv] = o.l[niv] || { cells: {}, enAttente: null };
+    const k = S.soiree.date + '|' + niv, srv = S.dataE && S.dataE.seancesAppli && S.dataE.seancesAppli[k];
+    const vus = {};
+    ((srv && srv.livret) || []).forEach(c => {
+      const key = c.jid + '|' + c.iid; vus[key] = 1;
+      const loc = L.cells[key];
+      if (!loc || !loc.modifie) L.cells[key] = { res: c.res, obs: c.obs, rep: c.rep, enc: c.enc };
+    });
+    Object.keys(L.cells).forEach(key => { if (!vus[key] && !L.cells[key].modifie) delete L.cells[key]; });
+    return L;
+  }
+  function absentsDu(o, niv) {
+    const a = {}, p = o.p && o.p[niv];
+    if (p) Object.keys(p.lignes).forEach(j => { if (p.lignes[j].pres === 'Absent') a[j] = 1; });
+    else { const srv = S.dataE && S.dataE.seancesAppli && S.dataE.seancesAppli[S.soiree.date + '|' + niv]; ((srv && srv.lignes) || []).forEach(l => { if (l.pres === 'Absent') a[l.jid] = 1; }); }
+    return a;
+  }
+
+  function vueLivret(o) {
+    if (!S.dataE || !S.dataE.ref) return '<div class="alerte">Livret indisponible : connecte-toi une fois avec du réseau pour le charger.</div>';
+    const date = S.soiree.date;
+    const outils = '<div class="lv-outils"><div class="seg"><button class="seg-b' + (lvMode === 'noter' ? ' on présent' : '') + '" data-act="lvmode" data-v="noter">Toucher = résultat</button>' +
+      '<button class="seg-b' + (lvMode === 'obs' ? ' on présent' : '') + '" data-act="lvmode" data-v="obs">Toucher = observation</button></div>' +
+      '<input class="lv-q" data-lvq="1" value="' + esc(lvQ) + '" placeholder="Chercher une connaissance…"></div>';
+    return outils + '<div id="lvTables">' + tablesLivret(o) + '</div>';
+  }
+  function tablesLivret(o) {
+    const date = S.soiree.date;
+    return niveauxDe(o.niveau).map(niv => {
+      if (!droitLivret(date, niv)) return '<div class="alerte">Livret ' + niv + ' : pas de droit pour toi ce jour-là.</div>';
+      const L = initLivret(o, niv), jsps = jspDuNiveau(niv), lignes = refNiveau(niv), abs = absentsDu(o, niv);
+      const nMod = Object.values(L.cells).filter(c => c.modifie).length, nRes = Object.values(L.cells).filter(c => c.res).length;
+      const etat = L.enAttente ? '<span class="statut envoi">⏳ envoi en attente</span>' : nMod ? '<span class="statut revoir">' + nMod + ' à enregistrer</span>' : nRes ? '<span class="statut valide">✓ enregistré</span>' : '<span class="statut brouillon">rien de noté</span>';
+      let corps = '', partie = '';
+      const q = lvQ.trim().toLowerCase();
+      lignes.forEach(it => {
+        if (q && (it.lib + ' ' + it.partie).toLowerCase().indexOf(q) < 0) return;
+        if (it.partie !== partie) {
+          partie = it.partie; const ferme = lvFermees.has(niv + '|' + partie) && !q;
+          const nb = lignes.filter(x => x.partie === partie).length;
+          corps += '<tr class="lv-partie"><th data-act="lvpartie" data-k="' + esc(niv + '|' + partie) + '">' + (ferme ? '▸ ' : '▾ ') + esc(partie) + ' <span>(' + nb + ')</span></th><td colspan="' + jsps.length + '"></td></tr>';
+        }
+        if (lvFermees.has(niv + '|' + it.partie) && !q) return;
+        corps += '<tr><th class="lv-lib" title="' + esc(it.lib) + '"><div>' + esc(it.lib) + '</div></th>' + jsps.map(j => celluleLivret(L, niv, j, it, abs[j.id])).join('') + '</tr>';
+      });
+      return '<div class="bloc"><div class="bloc-tete"><h3>Livret ' + niv + '</h3>' + etat + '</div>' +
+        '<div class="petit" style="margin:4px 0 8px">' + lignes.length + ' connaissances non hachurées · ' + jsps.length + ' JSP. En gris : dernier résultat connu. Touche une case : vide → A → EVA → NA → vide.</div>' +
+        (jsps.length ? '<div class="lv-wrap"><table class="lv"><thead><tr><th class="lv-coin">Connaissance</th>' +
+          jsps.map(j => '<th class="lv-jsp' + (abs[j.id] ? ' abs' : '') + '" title="' + esc(j.label) + '">' + esc(nomCourt(j)) + (abs[j.id] ? '<small>absent</small>' : '') + '</th>').join('') +
+          '</tr></thead><tbody>' + (corps || '<tr><td class="petit" style="padding:12px">Aucune connaissance ne correspond.</td></tr>') + '</tbody></table></div>' : '<div class="vide">Aucun JSP actif en ' + niv + '.</div>') +
+        '<div class="lv-legende"><span class="res-A">A</span> acquis <span class="res-EVA">EVA</span> en voie <span class="res-NA">NA</span> non acquis (crée un APC) · <span class="lv-obs-ex">•</span> observation · ✓ déjà reporté dans GestJSP</div>' +
+        '<div class="btns"><button class="btn principal" data-act="envoyerlivret" data-niv="' + niv + '"' + (L.enAttente || !nMod ? ' disabled' : '') + '>Enregistrer le livret ' + niv + (nMod ? ' (' + nMod + ')' : '') + '</button></div></div>';
+    }).join('');
+  }
+
+  function celluleLivret(L, niv, j, it, absent) {
+    const c = L.cells[j.id + '|' + it.id], prev = evIdx()[j.id + '|' + it.id + '|' + niv];
+    const id = 'lc-' + niv + '-' + j.id + '-' + it.id;
+    if (absent && !(c && c.res)) return '<td class="lc abs" id="' + esc(id) + '"></td>';
+    const res = c && c.res;
+    const prevTxt = !res && prev ? '<span class="prec res-' + prev[0] + '">' + prev[0] + '</span>' : '';
+    return '<td class="lc' + (res ? ' res-' + res : '') + (c && c.modifie ? ' mod' : '') + '" id="' + esc(id) + '" data-act="lcell" data-niv="' + niv + '" data-jid="' + esc(j.id) + '" data-iid="' + it.id + '"' +
+      ' title="' + esc(j.label + ' — ' + it.lib + (prev ? ' · dernier : ' + prev[0] + ' le ' + prev[1].split('-').reverse().join('/') + ' (' + prev[2] + ' éval.)' : '') + (c && c.obs ? ' · ' + c.obs : '')) + '">' +
+      (res ? '<b>' + res + '</b>' : prevTxt) + (c && c.obs ? '<i class="lv-obs"></i>' : '') + (c && c.rep ? '<i class="lv-rep">✓</i>' : '') + '</td>';
+  }
+  function majCellule(o, niv, jid, iid) {
+    const el = document.getElementById('lc-' + niv + '-' + jid + '-' + iid), j = jspDuNiveau(niv).find(x => x.id === jid), it = refNiveau(niv).find(x => x.id === iid);
+    if (el && j && it) el.outerHTML = celluleLivret(o.l[niv], niv, j, it, absentsDu(o, niv)[jid]);
+    const b = document.querySelector('[data-act="envoyerlivret"][data-niv="' + niv + '"]');
+    const n = Object.values(o.l[niv].cells).filter(c => c.modifie).length;
+    if (b) { b.disabled = !!o.l[niv].enAttente || !n; b.textContent = 'Enregistrer le livret ' + niv + (n ? ' (' + n + ')' : ''); }
+  }
+  function changerCellule(o, niv, jid, iid, res, obs) {
+    const L = o.l[niv], key = jid + '|' + iid, c = L.cells[key] || (L.cells[key] = { res: '', obs: '' });
+    c.res = res; c.obs = res ? (obs !== undefined ? obs : c.obs) : ''; c.modifie = true;
+    majCellule(o, niv, jid, iid); sauverBientot();
+  }
+  function panneauObs(o, niv, jid, iid) {
+    const j = jspDuNiveau(niv).find(x => x.id === jid), it = refNiveau(niv).find(x => x.id === iid), c = o.l[niv].cells[jid + '|' + iid] || {}, prev = evIdx()[jid + '|' + iid + '|' + niv];
+    ouvrirPanneau('<h2>' + esc(j ? j.label : jid) + '</h2><div class="petit">' + esc(it ? it.partie + ' › ' + it.lib : iid) + '</div>' +
+      (prev ? '<div class="info" style="margin-top:8px">Dernier résultat : <b>' + prev[0] + '</b> le ' + prev[1].split('-').reverse().join('/') + ' (' + prev[2] + ' évaluation(s))' + (prev[3] ? '<br>« ' + esc(prev[3]) + ' »' : '') + '</div>' : '') +
+      (c.rep ? '<div class="alerte" style="margin-top:8px">Déjà reporté dans GestJSP : une correction sera ajoutée comme nouvelle évaluation.</div>' : '') +
+      '<div class="seg lv-choix" style="margin-top:12px">' + RES.map(r => '<button class="seg-b res-' + r + (c.res === r ? ' on' : '') + '" data-act="lvres" data-v="' + r + '">' + r + '</button>').join('') + '</div>' +
+      '<div class="champ large" style="margin-top:10px"><label>Observation</label><textarea id="lvObs" placeholder="Ce qui a été observé (facultatif)">' + esc(c.obs || '') + '</textarea></div>' +
+      '<div class="btns"><button class="btn principal" data-act="lvobsok" data-niv="' + niv + '" data-jid="' + esc(jid) + '" data-iid="' + iid + '">OK</button>' +
+      '<button class="btn contour" data-act="lvobsok" data-vider="1" data-niv="' + niv + '" data-jid="' + esc(jid) + '" data-iid="' + iid + '">Effacer le résultat</button></div>');
+    lvChoix = c.res || '';
+  }
+  let lvChoix = '';
+
+  /** Après un envoi réussi : la copie locale du serveur est mise à jour (pas besoin d'attendre la prochaine synchro). */
+  function livretEnvoye(op, rep) {
+    const meta = op.meta || {}, o = ongletParId(meta.onglet), d = op.donnees.livret, k = d.date + '|' + d.niveau;
+    if (S.dataE) {
+      S.dataE.seancesAppli = S.dataE.seancesAppli || {};
+      const srv = S.dataE.seancesAppli[k] = S.dataE.seancesAppli[k] || { sea: rep.sea, lignes: [], livret: [] };
+      srv.livret = srv.livret || [];
+      d.cellules.forEach(c => {
+        const i = srv.livret.findIndex(x => x.jid === c.jid && x.iid === c.iid);
+        if (!c.res) { if (i >= 0 && !srv.livret[i].rep) srv.livret.splice(i, 1); return; }
+        const v = { jid: c.jid, iid: c.iid, res: c.res, obs: c.obs, enc: moi().nom, rep: false };
+        if (i >= 0) srv.livret[i] = v; else srv.livret.push(v);
+      });
+    }
+    if (o && o.l && o.l[d.niveau]) {
+      const L = o.l[d.niveau];
+      if (L.enAttente === op.cle) L.enAttente = null;
+      d.cellules.forEach(c => { const x = L.cells[c.jid + '|' + c.iid]; if (x && x.envoi === op.cle) { delete x.envoi; if (x.res === c.res && (x.obs || '') === (c.obs || '')) x.modifie = false; } });
+    }
+  }
+
+  /* ================= SUIVI DES JSP : livret individuel, APC, report GestJSP ================= */
+  let jspVue = 'liste', jspSel = null, jspNiv = 'Tous', jspQ = '', apcTous = false;
+  const STATUT_APC_CLS = { 'À planifier': 'revoir', 'Planifié': 'attente', 'À reconduire': 'revoir', 'Réalisé – acquis': 'valide', 'Réalisé – en voie': 'brouillon', 'Acquis en séance': 'valide', 'Annulé': 'brouillon' };
+  const APC_OUVERTS = ['À planifier', 'Planifié', 'À reconduire'];
+  const resBadge = r => r ? '<span class="rb res-' + r + '">' + r + '</span>' : '<span class="rb ne">—</span>';
+  const dFr = iso => iso ? iso.split('-').reverse().join('/') : '';
+
+  function synthese(jid, niv) {
+    const st = { A: 0, EVA: 0, NA: 0, NE: 0, total: 0 }, idx = evIdx();
+    refNiveau(niv).forEach(it => { st.total++; const d = idx[jid + '|' + it.id + '|' + niv]; if (d && st[d[0]] !== undefined) st[d[0]]++; else st.NE++; });
+    return st;
+  }
+  function barreSynthese(st) {
+    const pc = k => st.total ? (100 * st[k] / st.total) : 0;
+    return '<div class="synth-barre"><span class="res-A" style="width:' + pc('A') + '%"></span><span class="res-EVA" style="width:' + pc('EVA') + '%"></span><span class="res-NA" style="width:' + pc('NA') + '%"></span></div>' +
+      '<div class="petit">' + st.A + ' acquis · ' + st.EVA + ' en voie · ' + st.NA + ' non acquis · ' + st.NE + ' non évalué(s) sur ' + st.total + '</div>';
+  }
+
+  function vueJsp() {
+    const E = S.dataE;
+    if (!E || !E.ref) return '<div class="alerte">Données du livret indisponibles : connecte-toi une fois avec du réseau.</div>';
+    const peda = E.droitsLivret && E.droitsLivret.report;
+    const nApc = (E.apc || []).filter(a => APC_OUVERTS.indexOf(a.statut) >= 0).map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length;
+    const puce = (v, lib, n) => '<button class="puce' + (jspVue === v || (v === 'liste' && jspVue === 'fiche') ? ' actif' : '') + '" data-act="jspvue" data-v="' + v + '">' + lib + (n ? ' <span class="compte">' + n + '</span>' : '') + '</button>';
+    const tete = '<div class="filtres">' + puce('liste', 'JSP') + puce('apc', 'APC', nApc) + (peda ? puce('report', 'À reporter GestJSP', (E.report || []).length) : '') + '</div>';
+    if (jspVue === 'apc') return tete + vueApc();
+    if (jspVue === 'report' && peda) return tete + vueReport();
+    if (jspVue === 'fiche' && jspSel) return tete + vueFicheJsp(jspSel);
+    jspVue = 'liste';
+    return tete + vueListeJsp();
+  }
+
+  function vueListeJsp() {
+    const E = S.dataE, nivs = niveauxSuivis();
+    if (jspNiv !== 'Tous' && nivs.indexOf(jspNiv) < 0) jspNiv = 'Tous';
+    const q = jspQ.trim().toLowerCase();
+    const l = E.jsp.filter(j => j.statut === 'Actif' && nivs.indexOf(j.niveau) >= 0 && (jspNiv === 'Tous' || j.niveau === jspNiv) && (!q || j.label.toLowerCase().indexOf(q) >= 0))
+      .sort((a, b) => a.niveau.localeCompare(b.niveau) || a.label.localeCompare(b.label, 'fr'));
+    const apcO = {}; (E.apc || []).forEach(a => { if (APC_OUVERTS.indexOf(a.statut) >= 0) apcO[a.jid] = (apcO[a.jid] || 0) + 1; });
+    let h = '', niv = '';
+    l.forEach(j => {
+      if (j.niveau !== niv) { niv = j.niveau; h += '<div class="mois">' + esc(niv) + '</div>'; }
+      const st = synthese(j.id, j.niveau), su = (E.suivi || {})[j.id] || { ratt: [] }, nR = su.ratt.filter(x => x.statut === 'À rattraper').length;
+      h += '<button class="carte jspc" data-act="jspfiche" data-id="' + esc(j.id) + '"><div class="corps"><div class="ligne-haut"><span class="titre">' + esc(nomJsp(j)) + '</span>' +
+        (apcO[j.id] ? '<span class="statut revoir">' + apcO[j.id] + ' APC</span>' : '') + (nR ? '<span class="statut revoir">' + nR + ' à rattraper</span>' : '') + '</div>' + barreSynthese(st) + '</div></button>';
+    });
+    return '<div class="filtres">' + ['Tous'].concat(nivs).map(n => '<button class="puce' + (jspNiv === n ? ' actif' : '') + '" data-act="jspniv" data-v="' + n + '">' + (n === 'Tous' ? 'Tous niveaux' : n) + '</button>').join('') + '</div>' +
+      '<div class="champ" style="margin-bottom:6px"><input data-jspq="1" value="' + esc(jspQ) + '" placeholder="Chercher un JSP…"></div>' +
+      '<div id="jspRes">' + (h || '<div class="vide">Aucun JSP.</div>') + '</div>';
+  }
+  function listeJspSeule() { const t = document.createElement('div'); t.innerHTML = vueListeJsp(); const r = t.querySelector('#jspRes'); return r ? r.innerHTML : ''; }
+
+  function vueFicheJsp(jid) {
+    const E = S.dataE, j = E.jsp.find(x => x.id === jid);
+    if (!j) { jspVue = 'liste'; return vueListeJsp(); }
+    const su = (E.suivi || {})[jid] || { saisons: {}, ratt: [], icp: [], rem: [] }, idx = evIdx();
+    const cycles = ['JSP1', 'JSP2', 'JSP3', 'JSP4'].filter(n => n === j.niveau || refNiveau(n).some(it => idx[jid + '|' + it.id + '|' + n]));
+    const cyc = cycles.indexOf(S.jspCycle) >= 0 ? S.jspCycle : j.niveau;
+    let lignes = '', partie = '';
+    refNiveau(cyc).forEach(it => {
+      if (it.partie !== partie) { partie = it.partie; lignes += '<div class="lj-partie">' + esc(partie) + '</div>'; }
+      const d = idx[jid + '|' + it.id + '|' + cyc];
+      lignes += '<div class="lj"><div class="lj-lib">' + esc(it.lib) + (d && d[3] ? '<div class="petit">« ' + esc(d[3]) + ' »</div>' : '') + '</div><div class="lj-res">' + resBadge(d && d[0]) +
+        (d ? '<div class="petit">' + dFr(d[1]) + (d[2] > 1 ? ' · ' + d[2] + ' éval.' : '') + '</div>' : '') + '</div></div>';
+    });
+    const apc = (E.apc || []).filter(a => a.jid === jid);
+    const saisons = Object.keys(su.saisons).sort().reverse();
+    const f1 = x => x == null ? '—' : String(Math.round(x * 10) / 10).replace('.', ',');
+    const nR = su.ratt.filter(x => x.statut === 'À rattraper');
+    return '<button class="btn lien" data-act="jspvue" data-v="liste">← Tous les JSP</button>' +
+      '<div class="bloc"><h3>' + esc(nomJsp(j)) + '</h3><div class="petit">' + esc(j.niveau) + ' · ' + esc(j.id) + '</div><div style="margin-top:8px">' + barreSynthese(synthese(jid, j.niveau)) + '</div></div>' +
+      (nR.length ? '<div class="bloc"><h3>Cours à rattraper (' + nR.length + ')</h3>' + nR.map(x => '<div class="deleg"><div><b>' + dFr(x.date) + '</b> · ' + esc(x.lib) + '</div>' +
+        '<button class="btn lien" data-act="rattrape" data-sea="' + esc(x.sea) + '" data-jid="' + esc(jid) + '">Rattrapé</button></div>').join('') + '</div>' : '') +
+      '<div class="bloc"><div class="bloc-tete"><h3>Livret fédéral</h3>' + (cycles.length > 1 ? '<div class="seg">' + cycles.map(n => '<button class="seg-b' + (n === cyc ? ' on présent' : '') + '" data-act="jspcycle" data-v="' + n + '">' + n + '</button>').join('') + '</div>' : '') + '</div>' +
+      (cyc !== j.niveau ? '<div style="margin:6px 0">' + barreSynthese(synthese(jid, cyc)) + '</div>' : '') + lignes + '</div>' +
+      (apc.length ? '<div class="bloc"><h3>APC</h3>' + apc.map(a => '<button class="apc-l" data-act="apcouvrir" data-id="' + esc(a.id) + '"><span class="statut ' + (STATUT_APC_CLS[a.statut] || '') + '">' + esc(a.statut) + '</span> <b>' + esc(a.id) + '</b> · ' + esc(a.lib) +
+        (a.prevu ? ' · prévu le ' + dFr(a.prevu) : '') + '</button>').join('') + '</div>' : '') +
+      '<div class="bloc"><h3>Présences et comportement</h3>' + (saisons.length ? '<table class="tab-suivi"><tr><th>Saison</th><th>Présent</th><th>Retard</th><th>Absent</th><th>Discipline</th><th>Motivation</th></tr>' +
+        saisons.map(s => { const z = su.saisons[s], n = z.P + z.R + z.A; return '<tr><td>' + esc(s) + '</td><td>' + z.P + (n ? ' <small>(' + Math.round(100 * (z.P + z.R) / n) + ' %)</small>' : '') + '</td><td>' + z.R + '</td><td>' + z.A + '</td><td>' + f1(z.disc) + '</td><td>' + f1(z.motiv) + '</td></tr>'; }).join('') + '</table>' +
+        '<div class="petit" style="margin-top:6px">Tendance discipline : ' + esc(su.discStat ? su.discStat.tend : '—') + ' · motivation : ' + esc(su.motivStat ? su.motivStat.tend : '—') + '</div>' : '<p class="petit">Aucune séance enregistrée.</p>') + '</div>' +
+      (su.icp.length ? '<div class="bloc"><h3>Tests ICP</h3><div class="lv-wrap"><table class="tab-suivi"><tr><th>Date</th>' + ICP.map(k => '<th>' + k[1] + '</th>').join('') + '</tr>' +
+        su.icp.slice().reverse().map(x => '<tr><td>' + dFr(x.date) + '</td>' + ICP.map(k => '<td>' + (x[k[0]] === '' ? '—' : k[2] === 'm:s' ? mmss(x[k[0]]) : x[k[0]]) + '</td>').join('') + '</tr>').join('') + '</table></div></div>' : '') +
+      (su.rem.length ? '<div class="bloc"><h3>Remarques récentes</h3>' + su.rem.map(x => '<div class="deleg"><div><b>' + dFr(x.date) + '</b> · ' + esc(x.txt) + '<div class="petit">' + esc(x.enc) + '</div></div></div>').join('') + '</div>' : '');
+  }
+
+  function vueApc() {
+    const E = S.dataE, par = {};
+    (E.apc || []).forEach(a => (par[a.id] = par[a.id] || []).push(a));
+    const ids = Object.keys(par).filter(id => apcTous || par[id].some(a => APC_OUVERTS.indexOf(a.statut) >= 0)).sort().reverse();
+    return '<div class="filtres"><button class="puce' + (!apcTous ? ' actif' : '') + '" data-act="apctous" data-v="0">À traiter</button><button class="puce' + (apcTous ? ' actif' : '') + '" data-act="apctous" data-v="1">Tous</button></div>' +
+      (ids.length ? ids.map(id => {
+        const l = par[id], a = l[0], st = {}; l.forEach(x => st[x.statut] = (st[x.statut] || 0) + 1);
+        return '<button class="carte" data-act="apcouvrir" data-id="' + esc(id) + '"><div class="corps"><div class="ligne-haut"><span class="badge">' + esc(a.niv) + '</span><b>' + esc(id) + '</b>' +
+          Object.keys(st).map(k => '<span class="statut ' + (STATUT_APC_CLS[k] || '') + '">' + esc(k) + (l.length > 1 ? ' (' + st[k] + ')' : '') + '</span>').join('') + '</div>' +
+          '<div class="titre">' + esc(a.lib) + '</div><div class="meta">' + (l.length > 1 ? '👥 ' : '👤 ') + esc(l.map(x => x.jnom).join(', ')) + '</div>' +
+          '<div class="meta">Détecté le ' + dFr(a.detect) + (a.prevu ? ' · prévu le ' + dFr(a.prevu) : ' · date à fixer') + (a.enc ? ' · ' + esc(a.enc) : '') + '</div></div></button>';
+      }).join('') : '<div class="vide">🎯 Aucun APC ' + (apcTous ? '' : 'à traiter') + '.</div>');
+  }
+
+  function ouvrirApc(id) {
+    const l = (S.dataE.apc || []).filter(a => a.id === id);
+    if (!l.length) { toast('APC introuvable.', true); return; }
+    const a = l[0], ch = (k, lab, zone) => '<div class="champ large"><label>' + lab + '</label>' + (zone ? '<textarea name="' + k + '">' + esc(a[k]) + '</textarea>' : '<input name="' + k + '" value="' + esc(a[k]) + '"' + (k === 'enc' ? ' list="listePers"' : '') + '>') + '</div>';
+    ouvrirPanneau('<h2>' + esc(id) + ' · ' + esc(a.niv) + '</h2><div class="petit">' + (l.length > 1 ? '👥 APC de groupe (' + l.length + ' JSP)' : '👤 APC individuel') + ' · détecté le ' + dFr(a.detect) + ' (' + esc(a.sea) + ')</div>' +
+      '<div class="info" style="margin-top:8px"><b>' + esc(a.part) + '</b><br>' + esc(a.lib) + (a.obso ? '<br>Observation d\'origine : « ' + esc(a.obso) + ' »' : '') + '</div>' +
+      '<form id="fApc" class="champs" style="margin-top:12px" onsubmit="return false">' +
+      '<div class="champ"><label>Date prévue</label><input type="date" name="prevu" value="' + esc(a.prevu) + '"></div>' + ch('enc', 'Encadrant(s) APC') +
+      '<datalist id="listePers">' + (S.data.personnes || []).map(p => '<option value="' + esc(p.nom) + '">').join('') + '</datalist>' +
+      ch('obj', 'Objectif pédagogique', 1) + ch('der', 'Déroulé / contenu', 1) + ch('mat', 'Matériel / lieu') + ch('bilan', 'Bilan général', 1) +
+      '<div class="champ large"><label>Résultats après l\'atelier</label>' + l.map(x => '<div class="apc-jsp"><div class="ligne-haut"><b>' + esc(x.jnom) + '</b><span class="statut ' + (STATUT_APC_CLS[x.statut] || '') + '">' + esc(x.statut) + '</span></div>' +
+        '<div class="seg">' + [''].concat(RES).map(r => '<label class="seg-b' + ((x.statut === 'Acquis en séance' ? 'A' : x.res) === r ? ' on présent' : '') + '"><input type="radio" name="res-' + esc(x.jid) + '" value="' + r + '"' + ((x.statut === 'Acquis en séance' ? 'A' : x.res) === r ? ' checked' : '') + '> ' + (r || '—') + '</label>').join('') + '</div>' +
+        '<input class="petit-champ" name="obs-' + esc(x.jid) + '" value="' + esc(x.obs) + '" placeholder="Observation">' +
+        '<label class="petit"><input type="checkbox" name="annule-' + esc(x.jid) + '"' + (x.statut === 'Annulé' ? ' checked' : '') + '> APC annulé pour ce JSP</label></div>').join('') + '</div>' +
+      '<div class="champ large"><label class="petit"><input type="checkbox" name="versLivret" checked> Ajouter les résultats au livret (ils iront dans « À reporter GestJSP »)</label></div>' +
+      '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="apcenreg" data-id="' + esc(id) + '">Enregistrer l\'APC</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>');
+  }
+
+  function vueReport() {
+    const l = S.dataE.report || [];
+    if (!l.length) return '<div class="vide">✅ Tout est à jour dans GestJSP.</div>';
+    const par = {}; l.forEach(x => (par[x.jsp] = par[x.jsp] || []).push(x));
+    return '<p class="petit">' + l.length + ' case(s) à recopier dans GestJSP pour ' + Object.keys(par).length + ' JSP. Coche une case une fois recopiée.</p>' +
+      Object.keys(par).map(jn => '<div class="bloc"><div class="bloc-tete"><h3>' + esc(jn) + '</h3><button class="btn lien" data-act="reporttout" data-j="' + esc(jn) + '">Tout reporté</button></div>' +
+        par[jn].map(x => '<label class="rep-l"><input type="checkbox" data-act="reporter" data-cles="' + esc(x.cles.join(',')) + '"><div><div>' + resBadge(x.res) + ' <b>' + esc(x.lib) + '</b></div>' +
+          '<div class="petit">' + esc(x.cycle) + ' › ' + esc(x.partie) + ' · <b>' + esc(x.caseG) + '</b> · ' + dFr(x.date) + ' · ' + esc(x.enc) + '</div>' + (x.obs ? '<div class="petit">« ' + esc(x.obs) + ' »</div>' : '') + '</div></label>').join('') + '</div>').join('');
+  }
+
   /* ---------- Panneaux (détail, formulaire, commentaire) ---------- */
   function ouvrirPanneau(html) {
     document.documentElement.classList.add('panneau-ouvert');
@@ -955,7 +1237,9 @@
         ajouterOp('cours.revoir', { nums: nums, commentaire: com }, 'Renvoi « À revoir » des n° ' + nums.join(', '));
         break;
       }
-      case 'notif': if (n && trouverCours(n)) ouvrirDetail(n); break;
+      case 'notif':
+        if (el.getAttribute('data-type') === 'apc' && niveauxSuivis().length) { vue = S.vue = 'jsp'; jspVue = 'apc'; apcTous = false; sauver(); rendre(); window.scrollTo(0, 0); break; }
+        if (n && trouverCours(n)) ouvrirDetail(n); break;
       case 'agenda': {
         if (!navigator.onLine) { toast('Il faut du réseau pour gérer l\'abonnement.', true); break; }
         el.disabled = true;
@@ -1078,7 +1362,8 @@
       }
       case 'envoyerpres': {
         const niv = el.getAttribute('data-niv'), p = o.p[niv];
-        const lignes = jspDuNiveau(niv).map(j => Object.assign({ jid: j.id }, p.lignes[j.id]));
+        const icpOk = estICP(p.type);
+        const lignes = jspDuNiveau(niv).map(j => { const x = Object.assign({ jid: j.id }, p.lignes[j.id]); if (!icpOk) { delete x.icp; delete x.icpObs; } return x; });
         p.enAttente = ajouterOp('seance.presences', { seance: { date: S.soiree.date, niveau: niv, type: p.type, intitule: p.intitule, encadrants: moi().nom, lignes: lignes } },
           'Présences ' + niv + ' du ' + S.soiree.date.split('-').reverse().join('/'), 'eval', { onglet: o.id, niveau: niv });
         p.modifie = false; sauver(); rendre(); break;
@@ -1101,6 +1386,70 @@
       }
       case 'delmat': o.f.materiel.splice(Number(el.getAttribute('data-i')), 1); sauver(); rendre(); break;
       case 'archiver': archiver(o); break;
+
+      /* Livret (soirée) */
+      case 'lvmode': lvMode = el.getAttribute('data-v'); rendre(); break;
+      case 'lvpartie': { const k = el.getAttribute('data-k'); if (lvFermees.has(k)) lvFermees.delete(k); else lvFermees.add(k); const t = document.getElementById('lvTables'); if (t) t.innerHTML = tablesLivret(o); break; }
+      case 'lcell': {
+        const niv = el.getAttribute('data-niv'), jid = el.getAttribute('data-jid'), iid = el.getAttribute('data-iid');
+        if (!o.l || !o.l[niv]) break;
+        if (o.l[niv].enAttente) { toast('Envoi du livret en cours : attends la fin pour modifier.', true); break; }
+        if (lvMode === 'obs') { panneauObs(o, niv, jid, iid); break; }
+        const c = o.l[niv].cells[jid + '|' + iid], cur = c ? c.res : '';
+        changerCellule(o, niv, jid, iid, cur === '' ? 'A' : cur === 'A' ? 'EVA' : cur === 'EVA' ? 'NA' : '');
+        break;
+      }
+      case 'lvres': lvChoix = el.getAttribute('data-v'); el.parentNode.querySelectorAll('.seg-b').forEach(b => b.classList.toggle('on', b === el)); break;
+      case 'lvobsok': {
+        const niv = el.getAttribute('data-niv'), jid = el.getAttribute('data-jid'), iid = el.getAttribute('data-iid'), obs = (document.getElementById('lvObs').value || '').trim();
+        if (el.getAttribute('data-vider')) { fermerPanneau(); changerCellule(o, niv, jid, iid, ''); break; }
+        if (!lvChoix && obs) { toast('Choisis d\'abord A, EVA ou NA.', true); break; }
+        fermerPanneau(); changerCellule(o, niv, jid, iid, lvChoix, obs); break;
+      }
+      case 'envoyerlivret': {
+        const niv = el.getAttribute('data-niv'), L = o.l[niv];
+        const cells = Object.keys(L.cells).filter(k => L.cells[k].modifie).map(k => { const [jid, iid] = k.split('|'); return { jid: jid, iid: iid, res: L.cells[k].res, obs: L.cells[k].obs || '' }; });
+        if (!cells.length) break;
+        const nNA = cells.filter(c => c.res === 'NA').length;
+        const cle = ajouterOp('seance.livret', { livret: { date: S.soiree.date, niveau: niv, cellules: cells } },
+          'Livret ' + niv + ' du ' + dFr(S.soiree.date) + ' (' + cells.length + ' case(s))', 'eval', { onglet: o.id, niveau: niv });
+        L.enAttente = cle; cells.forEach(c => L.cells[c.jid + '|' + c.iid].envoi = cle);
+        sauver(); rendre();
+        if (nNA) toast(nNA + ' « NA » : les APC seront créés ou complétés automatiquement.');
+        break;
+      }
+
+      /* Suivi des JSP */
+      case 'jspvue': jspVue = el.getAttribute('data-v'); rendre(); window.scrollTo(0, 0); break;
+      case 'jspniv': jspNiv = el.getAttribute('data-v'); rendre(); break;
+      case 'jspfiche': jspSel = el.getAttribute('data-id'); jspVue = 'fiche'; S.jspCycle = null; rendre(); window.scrollTo(0, 0); break;
+      case 'jspcycle': S.jspCycle = el.getAttribute('data-v'); rendre(); break;
+      case 'rattrape': {
+        const sea = el.getAttribute('data-sea'), jid = el.getAttribute('data-jid'), su = S.dataE.suivi && S.dataE.suivi[jid];
+        const x = su && su.ratt.find(r => r.sea === sea); if (!x) break;
+        const note = window.prompt('Cours du ' + dFr(x.date) + ' rattrapé. Une précision ? (facultatif)', '');
+        if (note === null) break;
+        x.statut = 'Rattrapé'; x.le = auj(); x.note = note;
+        ajouterOp('suivi.rattrapage', { sea: sea, jid: jid, fait: true, note: note }, 'Rattrapage du ' + dFr(x.date), 'eval'); break;
+      }
+      case 'apctous': apcTous = el.getAttribute('data-v') === '1'; rendre(); break;
+      case 'apcouvrir': ouvrirApc(el.getAttribute('data-id')); break;
+      case 'apcenreg': {
+        const f = document.getElementById('fApc'), id = el.getAttribute('data-id'), l = S.dataE.apc.filter(a => a.id === id), res = {};
+        l.forEach(x => { const r = f.querySelector('[name="res-' + x.jid + '"]:checked'); res[x.jid] = { res: r ? r.value : '', obs: (f.querySelector('[name="obs-' + x.jid + '"]').value || '').trim(), annule: f.querySelector('[name="annule-' + x.jid + '"]').checked }; });
+        const v = k => (f.querySelector('[name=' + k + ']').value || '').trim();
+        if (Object.values(res).some(x => x.res) && !v('enc')) { toast('Indique l\'encadrant de l\'APC avant de noter les résultats.', true); break; }
+        fermerPanneau();
+        ajouterOp('apc.enregistrer', { apc: { id: id, prevu: v('prevu'), enc: v('enc'), obj: v('obj'), der: v('der'), mat: v('mat'), bilan: v('bilan'), versLivret: f.querySelector('[name=versLivret]').checked, resultats: res } },
+          'Enregistrement ' + id, 'eval');
+        break;
+      }
+      case 'reporter': case 'reporttout': {
+        const cles = act === 'reporter' ? el.getAttribute('data-cles').split(',') : [].concat(...(S.dataE.report || []).filter(x => x.jsp === el.getAttribute('data-j')).map(x => x.cles));
+        if (!cles.length) break;
+        const c = new Set(cles); S.dataE.report = (S.dataE.report || []).filter(x => !x.cles.some(k => c.has(k)));
+        ajouterOp('livret.reporter', { cles: cles, coche: true }, 'Report GestJSP (' + cles.length + ' éval.)', 'eval'); break;
+      }
       case 'viderfiche': {
         if (!o || o.archive || o.archiveEnAttente) break;
         if (!confirm('Vider la fiche de suivi ' + o.niveau + ' ?\nTout ce qui a été saisi dans la fiche est effacé de cet appareil, rien n\'est archivé. Les présences ne sont pas touchées.')) break;
@@ -1130,7 +1479,7 @@
       case 'prepniv': prep.niveaux[Number(el.getAttribute('data-i'))] = el.value; break;
       case 'ongletniveau': {
         const vide = !ongletModifie(o);
-        o.niveau = el.value; o.p = {};
+        o.niveau = el.value; o.p = {}; o.l = {};
         if (vide) o.f = preremplir(ficheVide(), S.soiree.date, o.niveau);
         sauver(); rendre(); break;
       }
@@ -1141,7 +1490,9 @@
   /** Saisie dans la fiche ou les présences : l'état est mis à jour et gardé sur l'appareil, sans redessiner l'écran. */
   function majChamp(ev) {
     const el = ev.target, d = el.dataset || {}, o = ongletActif();
-    if ((d.matq || d.archq) && ev.type !== 'input') return; // la liste ne se redessine qu'en tapant (sinon le bouton touché disparaît sous le doigt)
+    if ((d.matq || d.archq || d.lvq || d.jspq) && ev.type !== 'input') return;
+    if (d.lvq) { lvQ = el.value; const t = document.getElementById('lvTables'); if (t && o) t.innerHTML = tablesLivret(o); return; }
+    if (d.jspq) { jspQ = el.value; const r = document.getElementById('jspRes'); if (r) r.innerHTML = listeJspSeule(); return; } // la liste ne se redessine qu'en tapant (sinon le bouton touché disparaît sous le doigt)
     if (d.matq) { matFiltre.q = el.value; const r = document.getElementById('matRes'); if (r) r.innerHTML = resultatsMateriel(); return; }
     if (d.archq) { archQ = el.value; const r = document.getElementById('archRes'); if (r && S.dataF) { const q = archQ.trim().toLowerCase(); r.innerHTML = listeArchives(S.dataF.index.filter(x => !q || [x.id, x.date.split('-').reverse().join('/'), x.niveau, x.scrib, x.lieu, x.encadrants, x.sequences.join(' ')].join(' ').toLowerCase().indexOf(q) >= 0)); } return; }
     if (!o || vue !== 'soiree') return;
@@ -1164,14 +1515,17 @@
       f.sequences[Number(d.seq)] = el.value;
     } else if (d.mat !== undefined) {
       const m = f.materiel[Number(d.mat)]; if (m) m[d.k] = el.value;
+    } else if (d.icp) {
+      const p = o.p[d.niv], l = p && p.lignes[d.jid]; if (l) { l.icp = l.icp || {}; l.icp[d.icp] = el.value.trim(); p.modifie = true; }
     } else if (d.pf) {
-      const p = o.p[d.niv]; if (p) { p[d.pf] = el.value; p.modifie = true; }
+      const p = o.p[d.niv]; if (p) { p[d.pf] = el.value; p.modifie = true; if (d.pf === 'type' && ev.type === 'change') { sauver(); rendre(); return; } }
     } else if (d.pl) {
       const p = o.p[d.niv]; if (p && p.lignes[d.jid]) { p.lignes[d.jid][d.pl] = el.value; p.modifie = true; }
     } else return;
     majCalculs(); sauverBientot();
   }
 
+  function b0(el) { el.closest('.seg').querySelectorAll('.seg-b').forEach(b => b.classList.toggle('présent', b.contains(el))); }
   function marquerLu() {
     const ids = (S.data.notifs || []).filter(x => !x.lu).map(x => x.id);
     if (!ids.length) return;
@@ -1183,7 +1537,7 @@
     const el = ev.target.closest('[data-act]');
     if (!el) return;
     const act = el.getAttribute('data-act');
-    if (act === 'sel') return; // géré par « change »
+    if (act === 'sel' || act === 'reporter') return; // géré par « change »
     if (act === 'fermervoile' && ev.target !== el) return;
     ev.preventDefault();
     agir(act, el);
@@ -1191,6 +1545,8 @@
   document.addEventListener('change', ev => {
     const el = ev.target;
     if (el.matches && el.matches('[data-act="sel"]')) return agir('sel', el);
+    if (el.matches && el.matches('[data-act="reporter"]')) return agir('reporter', el);
+    if (el.type === 'radio' && /^res-/.test(el.name)) { el.closest('.seg').querySelectorAll('.seg-b').forEach(b => b.classList.toggle('on', b.contains(el))); b0(el); return; }
     const a = el.getAttribute && el.getAttribute('data-act-change');
     if (a) return agirChange(a, el);
     majChamp(ev);

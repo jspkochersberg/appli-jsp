@@ -180,3 +180,66 @@ summary { cursor: pointer; font-weight: 700; color: var(--gris); padding: 6px 0;
 .code { font-family: "Roboto Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 28px; font-weight: 700; letter-spacing: .2em; margin: 4px 0; }
 .code-bloc .btns { margin-top: 8px; }
 .code-bloc .btn { flex: 1 1 100px; }
+
+/* ---------- v1.4 : livret fédéral, suivi des JSP ---------- */
+.res-A { background: var(--vert-fond); color: var(--vert); }
+.res-EVA { background: var(--orange-fond); color: var(--orange); }
+.res-NA { background: var(--rouge-clair); color: var(--rouge-fonce); }
+.lv-outils { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.lv-q { flex: 1 1 200px; border: 1px solid #CBD5E1; border-radius: 10px; padding: 9px 12px; min-height: 42px; }
+.lv-wrap { overflow: auto; max-height: 72vh; border: 1px solid var(--bord); border-radius: 10px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+table.lv { border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.lv th, .lv td { border-bottom: 1px solid var(--bord); border-right: 1px solid var(--gris-clair); }
+.lv thead th { position: sticky; top: 0; z-index: 3; background: var(--blanc); }
+.lv .lv-coin { left: 0; z-index: 4; text-align: left; padding: 8px; min-width: 170px; color: var(--gris); font-size: 12px; }
+.lv-jsp { min-width: 58px; max-width: 70px; padding: 6px 2px; font-weight: 700; font-size: 12px; line-height: 1.15; text-align: center; white-space: normal; }
+.lv-jsp small { display: block; font-weight: 400; color: var(--rouge-fonce); }
+.lv-jsp.abs { color: var(--gris); background: var(--gris-clair) !important; }
+.lv-lib { position: sticky; left: 0; z-index: 2; background: var(--blanc); text-align: left; font-weight: 400; padding: 6px 8px; min-width: 170px; max-width: 240px; }
+.lv-lib > div { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 600px) { .lv-lib, .lv .lv-coin { min-width: 130px; max-width: 150px; font-size: 12px; } }
+.lv-partie th { position: sticky; left: 0; z-index: 2; background: var(--rouge-clair); color: var(--rouge-fonce); text-align: left; padding: 7px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.lv-partie th span { font-weight: 400; }
+.lv-partie td { background: var(--rouge-clair); }
+.lc { position: relative; text-align: center; height: 44px; min-width: 58px; cursor: pointer; user-select: none; -webkit-user-select: none; background: var(--blanc); }
+.lc b { font-size: 13px; }
+.lc.mod { box-shadow: inset 0 0 0 2px var(--bleu); }
+.lc.abs { background: repeating-linear-gradient(45deg, #F3F4F6, #F3F4F6 4px, #E5E7EB 4px, #E5E7EB 8px); cursor: default; }
+.lc .prec { font-size: 11px; opacity: .45; background: none !important; }
+.lc .lv-obs { position: absolute; top: 3px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--bleu); }
+.lc .lv-rep { position: absolute; bottom: 1px; right: 3px; font-size: 10px; font-style: normal; color: var(--vert); }
+.lv-legende { font-size: 12px; color: var(--gris); margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.lv-legende span[class^=res-] { border-radius: 4px; padding: 0 5px; font-weight: 700; }
+.lv-obs-ex { color: var(--bleu); font-size: 18px; line-height: 1; }
+.lv-choix .seg-b { min-width: 80px; font-weight: 700; }
+.lv-choix .seg-b.on { box-shadow: inset 0 0 0 3px currentColor; }
+.icp { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 8px; margin-top: 8px; }
+@media (min-width: 700px) { .icp { grid-template-columns: repeat(6, 1fr); } .icp .petit-champ { grid-column: 1 / -1; } }
+.icp label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; font-weight: 700; color: var(--gris); }
+.icp label i { font-weight: 400; font-style: normal; }
+.icp input { border: 1px solid #CBD5E1; border-radius: 8px; padding: 7px 8px; font-size: 14px; width: 100%; }
+.icp .petit-champ { grid-column: 1 / -1; margin-top: 0; }
+.synth-barre { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--gris-clair); margin: 6px 0 4px; }
+.synth-barre span { display: block; height: 100%; }
+.jspc .titre { font-weight: 700; }
+.compte { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--rouge); color: var(--blanc); font-size: 12px; margin-left: 4px; }
+.puce.actif .compte { background: var(--blanc); color: var(--encre); }
+.rb { display: inline-block; min-width: 38px; text-align: center; border-radius: 6px; padding: 2px 6px; font-weight: 700; font-size: 13px; }
+.rb.ne { background: var(--gris-clair); color: var(--gris); }
+.lj-partie { margin: 12px 0 4px; font-size: 13px; font-weight: 700; color: var(--rouge-fonce); }
+.lj { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--gris-clair); padding: 7px 0; font-size: 14px; }
+.lj-res { text-align: right; flex: none; }
+.apc-l { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--gris-clair); padding: 8px 0; font-size: 14px; }
+.apc-jsp { border: 1px solid var(--bord); border-radius: 10px; padding: 10px; margin-top: 8px; }
+.apc-jsp .seg { margin-top: 6px; }
+.apc-jsp .seg-b input { display: none; }
+.apc-jsp .seg-b { cursor: pointer; min-width: 56px; text-align: center; }
+.apc-jsp > label { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+table.tab-suivi { border-collapse: collapse; width: 100%; font-size: 14px; }
+.tab-suivi th, .tab-suivi td { border-bottom: 1px solid var(--gris-clair); padding: 6px 4px; text-align: center; white-space: nowrap; }
+.tab-suivi th { font-size: 12px; color: var(--gris); }
+.tab-suivi td:first-child, .tab-suivi th:first-child { text-align: left; }
+.rep-l { display: flex; gap: 10px; align-items: flex-start; border-top: 1px solid var(--gris-clair); padding: 9px 0; }
+.rep-l input { width: 24px; height: 24px; flex: none; accent-color: var(--vert); margin-top: 2px; }
+.champ label > input[type=checkbox] { width: 22px; height: 22px; min-height: 0; padding: 0; flex: none; accent-color: var(--rouge); }
+.champ label.petit, .apc-jsp > label { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--encre); }
