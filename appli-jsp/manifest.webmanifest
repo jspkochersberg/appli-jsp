@@ -1,6 +1,6 @@
 {
-  "name": "Appli JSP Truchtersheim",
-  "short_name": "Appli JSP",
+  "name": "Gestion section JSP",
+  "short_name": "JSP Truch",
   "description": "Planning pédagogique, fiches de suivi et livret fédéral de la section JSP de Truchtersheim.",
   "lang": "fr",
   "start_url": "./",

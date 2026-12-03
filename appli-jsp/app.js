@@ -174,7 +174,7 @@
     const onglet = (id, ico, lib, n) => '<button data-act="vue" data-v="' + id + '" class="' + (vue === id ? 'actif' : '') + '"><span class="ico">' + ico +
       '</span>' + lib + (n ? '<span class="pastille">' + n + '</span>' : '') + '</button>';
     app.innerHTML =
-      '<header class="entete"><h1>' + esc(d.section || 'Appli JSP') + '</h1><div class="sous">' + esc(d.user.nom) + '</div></header>' +
+      '<header class="entete"><h1>' + esc(d.section || 'Gestion section JSP') + '</h1><div class="sous">' + esc(d.user.nom) + '</div></header>' +
       '<button class="etat" id="etat" data-act="actualiser"></button>' +
       '<main>' + contenu + '</main>' +
       (vue === 'planning' && dr.proposer ? '<button class="fab" data-act="nouveau">＋ Cours</button>' : '') +
@@ -276,12 +276,12 @@
       refus +
       '<div class="bloc"><h3>Synchronisation</h3><p class="petit">Dernière mise à jour : ' + (S.derniereSync ? esc(quand(S.derniereSync)) : 'jamais') + '</p>' + file +
       '<div class="btns"><button class="btn contour" data-act="actualiser">Actualiser</button><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div></div>' +
-      '<p class="petit" style="text-align:center">Appli JSP · version ' + esc(CFG.VERSION || '') + ' · API ' + esc(d.version || '') + '</p>';
+      '<p class="petit" style="text-align:center">Gestion section JSP · version ' + esc(CFG.VERSION || '') + ' · API ' + esc(d.version || '') + '</p>';
   }
 
   function rendreConnexion() {
     fermerPanneau();
-    app.innerHTML = '<div class="connexion"><img class="logo" src="icons/icon-192.png" alt=""><h1 style="margin:0">Appli JSP</h1>' +
+    app.innerHTML = '<div class="connexion"><img class="logo" src="icons/logo-connexion.png" alt="Logo JSP UT Truchtersheim"><h1 style="margin:0">Gestion section JSP</h1>' +
       '<p class="petit">Section JSP de Truchtersheim</p>' +
       '<form id="fConnexion"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="CODE" aria-label="Code personnel">' +
       '<button class="btn principal" type="submit">Se connecter</button></form><p id="errConnexion" class="alerte rouge" style="display:none"></p>' +

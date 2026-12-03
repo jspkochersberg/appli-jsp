@@ -92,7 +92,7 @@ main { max-width: 760px; margin: 0 auto; padding: 12px 12px calc(84px + var(--ba
 
 /* Connexion */
 .connexion { max-width: 420px; margin: 0 auto; padding: calc(48px + var(--haut)) 20px 20px; text-align: center; }
-.logo { width: 84px; height: 84px; border-radius: 22px; margin: 0 auto 16px; }
+.logo { width: 120px; height: 120px; border-radius: 28px; margin: 0 auto 16px; box-shadow: 0 6px 18px rgba(127,29,29,.25); }
 .connexion input { width: 100%; text-align: center; font-size: 24px; letter-spacing: .25em; text-transform: uppercase; border: 1px solid #CBD5E1; border-radius: 12px; padding: 14px; margin: 18px 0 10px; }
 .connexion .btn { width: 100%; }
 .petit { font-size: 13px; color: var(--gris); }

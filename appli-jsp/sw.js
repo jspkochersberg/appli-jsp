@@ -1,8 +1,8 @@
 // Service worker : l'appli s'ouvre même sans réseau.
 // Réseau d'abord (pour recevoir tout de suite les nouvelles versions), copie locale si pas de réseau.
-const CACHE = 'appli-jsp-v1.0.0';
+const CACHE = 'appli-jsp-v1.0.1';
 const FICHIERS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/logo-connexion.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FICHIERS)).then(() => self.skipWaiting()));
