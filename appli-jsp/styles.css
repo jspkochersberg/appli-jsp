@@ -243,3 +243,25 @@ table.tab-suivi { border-collapse: collapse; width: 100%; font-size: 14px; }
 .rep-l input { width: 24px; height: 24px; flex: none; accent-color: var(--vert); margin-top: 2px; }
 .champ label > input[type=checkbox] { width: 22px; height: 22px; min-height: 0; padding: 0; flex: none; accent-color: var(--rouge); }
 .champ label.petit, .apc-jsp > label { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--encre); }
+
+/* ---------- v1.5 : exports, statistiques, fin de saison ---------- */
+a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; text-align: center; }
+.btn.danger { background: var(--blanc); color: var(--rouge-fonce); border: 1px solid var(--rouge); }
+.attente-pdf { height: 6px; border-radius: 3px; margin: 14px 0; background: linear-gradient(90deg, var(--rouge-clair) 0%, var(--rouge) 50%, var(--rouge-clair) 100%); background-size: 200% 100%; animation: defile 1.2s linear infinite; }
+@keyframes defile { from { background-position: 200% 0; } to { background-position: 0 0; } }
+.pdf-l { border: 1px solid var(--bord); border-radius: 10px; padding: 10px 12px; margin-top: 10px; word-break: break-word; }
+.retire, .carte.retire { opacity: .6; }
+.carte.retire .titre { color: var(--gris); }
+.coche-retires { display: flex; align-items: center; gap: 8px; margin: 2px 0 10px; }
+.coche-retires input { width: 20px; height: 20px; accent-color: var(--rouge); }
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.kpis > div { background: var(--gris-clair); border-radius: 10px; padding: 10px 6px; text-align: center; }
+.kpis b { display: block; font-size: 22px; }
+.kpis span { font-size: 12px; color: var(--gris); }
+@media (max-width: 480px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+.stat-niv { border-top: 1px solid var(--gris-clair); padding: 8px 0; }
+.pass-l { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 1px solid var(--gris-clair); padding: 6px 0; }
+.pass-l select { border: 1px solid #CBD5E1; border-radius: 8px; padding: 8px; min-height: 40px; max-width: 58%; font-weight: 600; }
+.pass-l select.pass-redouble { background: var(--orange-fond); color: var(--orange); }
+.pass-l select.pass-quitte, .pass-l select.pass-spv, .pass-l select.pass-fin { background: var(--bleu-fond); color: var(--bleu); }
+.stat-niv .ligne-haut { display: flex; gap: 8px; align-items: baseline; }

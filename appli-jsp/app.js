@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.4 (étapes 1 à 3 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP)
+/* Gestion section JSP — v1.5 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -40,10 +40,10 @@
   window.addEventListener('pagehide', sauver);
 
   /* ---------- Réseau ---------- */
-  async function appel(action, extra, module) {
+  async function appel(action, extra, module, delai) {
     const url = APIS[module || 'planning'];
     if (!apiOk(module || 'planning')) throw new ErreurReseau('Adresse de l\'API « ' + (module || 'planning') + ' » non réglée (config.js).');
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), delai || 45000);
     try {
       const r = await fetch(url, { method: 'POST', redirect: 'follow', signal: ctl.signal,
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -66,6 +66,7 @@
     }
     if (m === 'eval') {
       if (op.action === 'seance.livret') livretEnvoye(op, rep);
+      if (op.action === 'jsp.effacer' && rep.noms && rep.noms.length && apiOk('fiche')) ajouterOp('jsp.effacer', { noms: rep.noms }, 'Effacement d\'un JSP dans les fiches de suivi', 'fiche');
       if (op.action === 'livret.reporter' && S.dataE && S.dataE.report) { const c = new Set(op.donnees.cles); S.dataE.report = S.dataE.report.filter(l => !l.cles.some(k => c.has(k))); }
       if (op.action === 'seance.presences') { const o = ongletParId(meta.onglet), p = o && o.p[meta.niveau]; if (p && p.enAttente === op.cle) { p.enAttente = null; p.envoye = new Date().toISOString(); } }
       return;
@@ -347,7 +348,7 @@
     const durees = d.cours.filter(c => c.duree == null);
     return (durees.length && d.droits.proposer ? '<div class="alerte rouge">⚠️ Durée illisible à corriger dans le Sheet : cours n° ' + durees.map(c => c.n + ' (' + esc(c.dureeInvalide) + ')').join(', ') + '.</div>' : '') +
       '<div class="filtres">' + puce('periode', 'avenir', 'À venir') + puce('periode', 'passes', 'Passés') + puce('periode', 'tout', 'Tout') +
-      '<button class="puce' + (f.mes ? ' actif' : '') + '" data-act="mes">Mes cours</button></div>' +
+      '<button class="puce' + (f.mes ? ' actif' : '') + '" data-act="mes">Mes cours</button><button class="puce" data-act="pdfmois">📄 PDF du mois</button></div>' +
       '<div class="filtres">' + ['Tous', 'JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => puce('niveau', n, n === 'Tous' ? 'Tous niveaux' : n)).join('') + '</div>' +
       (listeParMois(cours, false, f.periode === 'passes') || '<div class="vide">Aucun cours pour ces filtres.</div>');
   }
@@ -832,7 +833,8 @@
     const peut = aRole('PEDA') || c['Scrib'] === moi().nom;
     ouvrirPanneau('<div class="detail"><h2>' + esc(id) + '</h2><dl>' + lignes + '</dl>' + mat + err +
       (peut ? '<h3>Ajouter un erratum</h3><div class="champ large"><textarea id="erratum" placeholder="Correction à ajouter (la fiche d\'origine ne change pas)"></textarea></div>' +
-        '<div class="btns"><button class="btn principal" data-act="erratum" data-id="' + esc(id) + '">Ajouter l\'erratum</button></div>' : '') + '</div>');
+        '<div class="btns"><button class="btn principal" data-act="erratum" data-id="' + esc(id) + '">Ajouter l\'erratum</button></div>' : '') +
+      (aRole('PEDA') ? '<div class="btns"><button class="btn contour" data-act="pdfsuivi" data-id="' + esc(id) + '">📄 Fiche de suivi (PDF)</button></div>' : '') + '</div>');
   }
 
   /* ================= LIVRET FÉDÉRAL (soirée) ================= */
@@ -966,7 +968,7 @@
   }
 
   /* ================= SUIVI DES JSP : livret individuel, APC, report GestJSP ================= */
-  let jspVue = 'liste', jspSel = null, jspNiv = 'Tous', jspQ = '', apcTous = false;
+  let jspVue = 'liste', jspSel = null, jspNiv = 'Tous', jspQ = '', apcTous = false, jspRetires = false;
   const STATUT_APC_CLS = { 'À planifier': 'revoir', 'Planifié': 'attente', 'À reconduire': 'revoir', 'Réalisé – acquis': 'valide', 'Réalisé – en voie': 'brouillon', 'Acquis en séance': 'valide', 'Annulé': 'brouillon' };
   const APC_OUVERTS = ['À planifier', 'Planifié', 'À reconduire'];
   const resBadge = r => r ? '<span class="rb res-' + r + '">' + r + '</span>' : '<span class="rb ne">—</span>';
@@ -989,8 +991,10 @@
     const peda = E.droitsLivret && E.droitsLivret.report;
     const nApc = (E.apc || []).filter(a => APC_OUVERTS.indexOf(a.statut) >= 0).map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length;
     const puce = (v, lib, n) => '<button class="puce' + (jspVue === v || (v === 'liste' && jspVue === 'fiche') ? ' actif' : '') + '" data-act="jspvue" data-v="' + v + '">' + lib + (n ? ' <span class="compte">' + n + '</span>' : '') + '</button>';
-    const tete = '<div class="filtres">' + puce('liste', 'JSP') + puce('apc', 'APC', nApc) + (peda ? puce('report', 'À reporter GestJSP', (E.report || []).length) : '') + '</div>';
+    const tete = '<div class="filtres">' + puce('liste', 'JSP') + puce('apc', 'APC', nApc) + (peda ? puce('report', 'À reporter GestJSP', (E.report || []).length) + puce('stats', 'Statistiques') + puce('passage', 'Fin de saison') : '') + '</div>';
     if (jspVue === 'apc') return tete + vueApc();
+    if (jspVue === 'stats' && peda) return tete + vueStats();
+    if (jspVue === 'passage' && peda) return tete + vuePassage();
     if (jspVue === 'report' && peda) return tete + vueReport();
     if (jspVue === 'fiche' && jspSel) return tete + vueFicheJsp(jspSel);
     jspVue = 'liste';
@@ -1001,18 +1005,20 @@
     const E = S.dataE, nivs = niveauxSuivis();
     if (jspNiv !== 'Tous' && nivs.indexOf(jspNiv) < 0) jspNiv = 'Tous';
     const q = jspQ.trim().toLowerCase();
-    const l = E.jsp.filter(j => j.statut === 'Actif' && nivs.indexOf(j.niveau) >= 0 && (jspNiv === 'Tous' || j.niveau === jspNiv) && (!q || j.label.toLowerCase().indexOf(q) >= 0))
+    const voirRetires = jspRetires && E.droitsLivret && E.droitsLivret.report;
+    const l = E.jsp.filter(j => (j.statut === 'Actif' || voirRetires) && nivs.indexOf(j.niveau) >= 0 && (jspNiv === 'Tous' || j.niveau === jspNiv) && (!q || j.label.toLowerCase().indexOf(q) >= 0))
       .sort((a, b) => a.niveau.localeCompare(b.niveau) || a.label.localeCompare(b.label, 'fr'));
     const apcO = {}; (E.apc || []).forEach(a => { if (APC_OUVERTS.indexOf(a.statut) >= 0) apcO[a.jid] = (apcO[a.jid] || 0) + 1; });
     let h = '', niv = '';
     l.forEach(j => {
       if (j.niveau !== niv) { niv = j.niveau; h += '<div class="mois">' + esc(niv) + '</div>'; }
       const st = synthese(j.id, j.niveau), su = (E.suivi || {})[j.id] || { ratt: [] }, nR = su.ratt.filter(x => x.statut === 'À rattraper').length;
-      h += '<button class="carte jspc" data-act="jspfiche" data-id="' + esc(j.id) + '"><div class="corps"><div class="ligne-haut"><span class="titre">' + esc(nomJsp(j)) + '</span>' +
+      h += '<button class="carte jspc' + (j.statut === 'Actif' ? '' : ' retire') + '" data-act="jspfiche" data-id="' + esc(j.id) + '"><div class="corps"><div class="ligne-haut"><span class="titre">' + esc(nomJsp(j)) + '</span>' + (j.statut === 'Actif' ? '' : '<span class="statut brouillon">retiré</span>') +
         (apcO[j.id] ? '<span class="statut revoir">' + apcO[j.id] + ' APC</span>' : '') + (nR ? '<span class="statut revoir">' + nR + ' à rattraper</span>' : '') + '</div>' + barreSynthese(st) + '</div></button>';
     });
     return '<div class="filtres">' + ['Tous'].concat(nivs).map(n => '<button class="puce' + (jspNiv === n ? ' actif' : '') + '" data-act="jspniv" data-v="' + n + '">' + (n === 'Tous' ? 'Tous niveaux' : n) + '</button>').join('') + '</div>' +
       '<div class="champ" style="margin-bottom:6px"><input data-jspq="1" value="' + esc(jspQ) + '" placeholder="Chercher un JSP…"></div>' +
+      (E.droitsLivret && E.droitsLivret.report ? '<label class="petit coche-retires"><input type="checkbox" data-act-change="jspretires"' + (jspRetires ? ' checked' : '') + '> Voir aussi les JSP retirés</label>' : '') +
       '<div id="jspRes">' + (h || '<div class="vide">Aucun JSP.</div>') + '</div>';
   }
   function listeJspSeule() { const t = document.createElement('div'); t.innerHTML = vueListeJsp(); const r = t.querySelector('#jspRes'); return r ? r.innerHTML : ''; }
@@ -1035,7 +1041,8 @@
     const f1 = x => x == null ? '—' : String(Math.round(x * 10) / 10).replace('.', ',');
     const nR = su.ratt.filter(x => x.statut === 'À rattraper');
     return '<button class="btn lien" data-act="jspvue" data-v="liste">← Tous les JSP</button>' +
-      '<div class="bloc"><h3>' + esc(nomJsp(j)) + '</h3><div class="petit">' + esc(j.niveau) + ' · ' + esc(j.id) + '</div><div style="margin-top:8px">' + barreSynthese(synthese(jid, j.niveau)) + '</div></div>' +
+      '<div class="bloc' + (j.statut === 'Actif' ? '' : ' retire') + '"><h3>' + esc(nomJsp(j)) + '</h3><div class="petit">' + esc(j.niveau) + ' · ' + esc(j.id) + (j.statut === 'Actif' ? '' : ' · <b>retiré de la section</b>') + '</div><div style="margin-top:8px">' + barreSynthese(synthese(jid, j.niveau)) + '</div>' +
+      '<div class="btns"><button class="btn contour" data-act="pdfbilan" data-jid="' + esc(jid) + '">📄 Bilan individuel (PDF)</button></div></div>' +
       (nR.length ? '<div class="bloc"><h3>Cours à rattraper (' + nR.length + ')</h3>' + nR.map(x => '<div class="deleg"><div><b>' + dFr(x.date) + '</b> · ' + esc(x.lib) + '</div>' +
         '<button class="btn lien" data-act="rattrape" data-sea="' + esc(x.sea) + '" data-jid="' + esc(jid) + '">Rattrapé</button></div>').join('') + '</div>' : '') +
       '<div class="bloc"><div class="bloc-tete"><h3>Livret fédéral</h3>' + (cycles.length > 1 ? '<div class="seg">' + cycles.map(n => '<button class="seg-b' + (n === cyc ? ' on présent' : '') + '" data-act="jspcycle" data-v="' + n + '">' + n + '</button>').join('') + '</div>' : '') + '</div>' +
@@ -1047,7 +1054,12 @@
         '<div class="petit" style="margin-top:6px">Tendance discipline : ' + esc(su.discStat ? su.discStat.tend : '—') + ' · motivation : ' + esc(su.motivStat ? su.motivStat.tend : '—') + '</div>' : '<p class="petit">Aucune séance enregistrée.</p>') + '</div>' +
       (su.icp.length ? '<div class="bloc"><h3>Tests ICP</h3><div class="lv-wrap"><table class="tab-suivi"><tr><th>Date</th>' + ICP.map(k => '<th>' + k[1] + '</th>').join('') + '</tr>' +
         su.icp.slice().reverse().map(x => '<tr><td>' + dFr(x.date) + '</td>' + ICP.map(k => '<td>' + (x[k[0]] === '' ? '—' : k[2] === 'm:s' ? mmss(x[k[0]]) : x[k[0]]) + '</td>').join('') + '</tr>').join('') + '</table></div></div>' : '') +
-      (su.rem.length ? '<div class="bloc"><h3>Remarques récentes</h3>' + su.rem.map(x => '<div class="deleg"><div><b>' + dFr(x.date) + '</b> · ' + esc(x.txt) + '<div class="petit">' + esc(x.enc) + '</div></div></div>').join('') + '</div>' : '');
+      (su.rem.length ? '<div class="bloc"><h3>Remarques récentes</h3>' + su.rem.map(x => '<div class="deleg"><div><b>' + dFr(x.date) + '</b> · ' + esc(x.txt) + '<div class="petit">' + esc(x.enc) + '</div></div></div>').join('') + '</div>' : '') +
+      (E.droitsLivret && E.droitsLivret.report && !/^jsp retir/i.test(j.nom) ? '<div class="bloc"><h3>Départ de la section</h3>' + (j.statut === 'Actif' ?
+        '<p class="petit">« Retirer » : le JSP n\'apparaît plus dans les séances, son nom reste visible en gris et tout son historique est gardé.</p><div class="btns"><button class="btn contour" data-act="jspretirer" data-jid="' + esc(jid) + '">Retirer de la section</button></div>' :
+        '<div class="btns"><button class="btn contour" data-act="jspreintegrer" data-jid="' + esc(jid) + '">Réintégrer en ' + esc(j.niveau) + '</button></div>') +
+        '<p class="petit" style="margin-top:10px">« Effacer » (définitif) : le nom devient « JSP retiré » partout, la date de naissance et les textes écrits sont supprimés ; les résultats et présences restent, anonymes, pour les statistiques.</p>' +
+        '<div class="btns"><button class="btn danger" data-act="jspeffacer" data-jid="' + esc(jid) + '">Effacer définitivement</button></div></div>' : '');
   }
 
   function vueApc() {
@@ -1092,6 +1104,105 @@
           '<div class="petit">' + esc(x.cycle) + ' › ' + esc(x.partie) + ' · <b>' + esc(x.caseG) + '</b> · ' + dFr(x.date) + ' · ' + esc(x.enc) + '</div>' + (x.obs ? '<div class="petit">« ' + esc(x.obs) + ' »</div>' : '') + '</div></label>').join('') + '</div>').join('');
   }
 
+  /* ================= ÉTAPE 4 : EXPORTS PDF ================= */
+  let pdfCourants = [];
+  async function exporter(action, extra, module, titre) {
+    if (!navigator.onLine) { toast('Il faut du réseau pour créer un PDF.', true); return; }
+    ouvrirPanneau('<h2>📄 ' + esc(titre) + '</h2><p class="petit">Création du PDF par le Sheet… compte 10 à 30 secondes.</p><div class="attente-pdf"></div>');
+    let rep;
+    try { rep = await appel(action, extra, module, 150000); }
+    catch (e) { ouvrirPanneau('<h2>📄 ' + esc(titre) + '</h2><div class="alerte rouge">' + esc(e.message) + '</div>'); return; }
+    if (!rep.ok) { ouvrirPanneau('<h2>📄 ' + esc(titre) + '</h2><div class="alerte rouge">' + esc(rep.erreur || 'Erreur') + '</div>'); return; }
+    pdfCourants.forEach(f => URL.revokeObjectURL(f.url));
+    pdfCourants = (rep.fichiers || [{ nom: rep.nom, pdf: rep.pdf }]).map(f => {
+      const bin = atob(f.pdf), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+      const blob = new Blob([a], { type: 'application/pdf' });
+      return { nom: f.nom, blob: blob, url: URL.createObjectURL(blob) };
+    });
+    const partage = !!(navigator.canShare && window.File && navigator.canShare({ files: [new File([pdfCourants[0].blob], pdfCourants[0].nom, { type: 'application/pdf' })] }));
+    ouvrirPanneau('<h2>📄 ' + esc(titre) + '</h2><p class="petit">PDF prêt. Une copie est aussi rangée dans le dossier Drive des exports du Sheet.</p>' +
+      pdfCourants.map((f, i) => '<div class="pdf-l"><div>📄 <b>' + esc(f.nom) + '</b> <span class="petit">(' + Math.max(1, Math.round(f.blob.size / 1024)) + ' Ko)</span></div><div class="btns">' +
+        '<a class="btn principal" href="' + f.url + '" download="' + esc(f.nom) + '" target="_blank" rel="noopener">Ouvrir / enregistrer</a>' +
+        (partage ? '<button class="btn contour" data-act="partagerpdf" data-i="' + i + '">Partager</button>' : '') + '</div></div>').join(''));
+  }
+  function moisSaison() {
+    const t = new Date(), y = t.getMonth() >= 8 ? t.getFullYear() : t.getFullYear() - 1, l = [];
+    for (let i = 0; i < 12; i++) { const d = new Date(y, 8 + i, 1); l.push({ v: d.getFullYear() + '-' + pad(d.getMonth() + 1), t: MOIS[d.getMonth()] + ' ' + d.getFullYear() }); }
+    return l;
+  }
+  function saisonDe(iso) { const d = dObj(iso), y = d.getMonth() >= 8 ? d.getFullYear() : d.getFullYear() - 1; return y + '-' + (y + 1); }
+
+  /* ================= ÉTAPE 4 : STATISTIQUES ================= */
+  let statSaison = null;
+  function vueStats() {
+    const E = S.dataE, st = E.stats || { presences: {}, icp: {} }, cours = (S.data.cours || []).filter(c => c.statut === ST.VAL && c.date && c.date <= auj());
+    const saisons = [...new Set(Object.keys(st.presences).concat(cours.map(c => saisonDe(c.date))).concat([st.saisonCourante || saisonDe(auj())]))].filter(x => /^\d{4}-\d{4}$/.test(x)).sort().reverse();
+    if (!statSaison || saisons.indexOf(statSaison) < 0) statSaison = saisons[0];
+    const S0 = statSaison, nivs = ['JSP1', 'JSP2', 'JSP3', 'JSP4'], pc = (a, b) => b ? Math.round(100 * a / b) + ' %' : '—', f1 = x => x == null ? '—' : String(Math.round(x * 10) / 10).replace('.', ',');
+    const choix = '<div class="filtres">' + saisons.map(s => '<button class="puce' + (s === S0 ? ' actif' : '') + '" data-act="statsaison" data-v="' + s + '">' + s + '</button>').join('') + '</div>';
+    // Présences
+    const P = st.presences[S0] || {};
+    const tP = '<table class="tab-suivi"><tr><th>Niveau</th><th>Séances</th><th>Présence</th><th>Retards</th><th>Absences</th></tr>' + nivs.filter(n => P[n]).map(n => { const z = P[n], tot = z.P + z.R + z.A; return '<tr><td>' + n + '</td><td>' + z.seances + '</td><td><b>' + pc(z.P + z.R, tot) + '</b></td><td>' + z.R + '</td><td>' + z.A + '</td></tr>'; }).join('') + '</table>';
+    const comp = saisons.length > 1 ? '<table class="tab-suivi" style="margin-top:10px"><tr><th>Présence</th>' + saisons.slice().reverse().map(s => '<th>' + s + '</th>').join('') + '</tr>' +
+      nivs.map(n => '<tr><td>' + n + '</td>' + saisons.slice().reverse().map(s => { const z = (st.presences[s] || {})[n]; return '<td>' + (z ? pc(z.P + z.R, z.P + z.R + z.A) : '—') + '</td>'; }).join('') + '</tr>').join('') + '</table>' : '';
+    // Livret
+    const tL = nivs.map(n => {
+      const js = E.jsp.filter(j => j.statut === 'Actif' && j.niveau === n); if (!js.length) return '';
+      const tot = { A: 0, EVA: 0, NA: 0, NE: 0, total: 0 }, parLigne = {}, idx = evIdx();
+      js.forEach(j => { const s = synthese(j.id, n); Object.keys(tot).forEach(k => tot[k] += s[k]); refNiveau(n).forEach(it => { const d = idx[j.id + '|' + it.id + '|' + n]; const z = parLigne[it.id] = parLigne[it.id] || { it: it, NA: 0, EVA: 0, A: 0 }; if (d) z[d[0]]++; }); });
+      const pires = Object.values(parLigne).filter(z => z.NA + z.EVA).sort((a, b) => (b.NA - a.NA) || (b.EVA - a.EVA)).slice(0, 4);
+      return '<div class="stat-niv"><div class="ligne-haut"><b>' + n + '</b><span class="petit">' + js.length + ' JSP</span></div>' + barreSynthese(tot) +
+        (pires.length ? '<div class="petit" style="margin-top:4px">Le moins acquis : ' + pires.map(z => esc(z.it.lib) + ' (' + (z.NA ? z.NA + ' NA' : '') + (z.NA && z.EVA ? ', ' : '') + (z.EVA ? z.EVA + ' EVA' : '') + ')').join(' · ') + '</div>' : '') + '</div>';
+    }).join('');
+    // Encadrants (planning : cours validés et passés de la saison)
+    const enc = {};
+    cours.filter(c => saisonDe(c.date) === S0).forEach(c => {
+      const h = Number(c.duree) || 0;
+      [[c.leader, 'L'], [c.enc2, 'E'], [c.enc3, 'E']].forEach(([n, r]) => { if (!n) return; const z = enc[n] = enc[n] || { L: 0, E: 0, h: 0 }; z[r]++; z.h += h; });
+    });
+    const listeEnc = (S.data.listes && S.data.listes.encadrants) || [];
+    const tE = Object.keys(enc).length ? '<table class="tab-suivi"><tr><th>Encadrant</th><th>Leader</th><th>Encadrant</th><th>Heures</th><th></th></tr>' +
+      Object.keys(enc).sort((a, b) => enc[b].h - enc[a].h).map(n => '<tr><td>' + esc(n) + '</td><td>' + enc[n].L + '</td><td>' + enc[n].E + '</td><td><b>' + duree(enc[n].h) + '</b></td><td>' +
+        (listeEnc.indexOf(n) >= 0 ? '<button class="btn lien" data-act="pdfrapport" data-nom="' + esc(n) + '">PDF</button>' : '') + '</td></tr>').join('') + '</table>' : '<p class="petit">Aucun cours validé et passé sur cette saison.</p>';
+    // APC
+    const apc = (E.apc || []).filter(a => saisonDe(a.detect) === S0), ids = {}; apc.forEach(a => (ids[a.id] = ids[a.id] || []).push(a));
+    const ouverts = Object.keys(ids).filter(id => ids[id].some(a => APC_OUVERTS.indexOf(a.statut) >= 0)).length;
+    const delais = apc.filter(a => a.real && a.detect).map(a => (dObj(a.real) - dObj(a.detect)) / 864e5);
+    const tA = '<div class="kpis"><div><b>' + Object.keys(ids).length + '</b><span>APC</span></div><div><b>' + ouverts + '</b><span>à traiter</span></div><div><b>' + apc.filter(a => /^Réalisé|Acquis/.test(a.statut)).length + '</b><span>JSP remis à niveau</span></div><div><b>' + (delais.length ? Math.round(delais.reduce((x, y) => x + y, 0) / delais.length) + ' j' : '—') + '</b><span>délai moyen</span></div></div>';
+    // ICP
+    const I = st.icp[S0] || {};
+    const tI = Object.keys(I).length ? '<div class="lv-wrap"><table class="tab-suivi"><tr><th>Niveau</th>' + ICP.map(k => '<th>' + k[1] + '<br><small>moy. / meilleur</small></th>').join('') + '</tr>' +
+      nivs.filter(n => I[n]).map(n => '<tr><td>' + n + '</td>' + ICP.map(k => { const z = I[n][k[0]]; return '<td>' + (z ? (k[2] === 'm:s' ? mmss(z.moy) + ' / ' + mmss(z.max) : f1(z.moy) + ' / ' + z.max) : '—') + '</td>'; }).join('') + '</tr>').join('') + '</table></div>' : '<p class="petit">Aucun test ICP sur cette saison.</p>';
+    return choix +
+      '<div class="btns" style="margin-top:0;margin-bottom:12px"><button class="btn contour" data-act="pdfstats" data-m="planning">📄 Statistiques planning (PDF)</button><button class="btn contour" data-act="pdfstats" data-m="fiche">📄 Statistiques fiches (PDF)</button></div>' +
+      '<div class="bloc"><h3>Présences ' + S0 + '</h3>' + (Object.keys(P).length ? tP : '<p class="petit">Aucune séance.</p>') + comp + '</div>' +
+      '<div class="bloc"><h3>Avancement du livret (JSP actifs)</h3>' + (tL || '<p class="petit">Aucun JSP actif.</p>') + '</div>' +
+      '<div class="bloc"><h3>Encadrants ' + S0 + '</h3>' + tE + '</div>' +
+      '<div class="bloc"><h3>APC ' + S0 + '</h3>' + tA + '</div>' +
+      '<div class="bloc"><h3>Tests ICP ' + S0 + '</h3>' + tI + '</div>';
+  }
+
+  /* ================= ÉTAPE 4 : FIN DE SAISON ================= */
+  let passage = null;
+  const PASSAGE_LIB = { passe: 'Passe', redouble: 'Redouble', quitte: 'Quitte la section', fin: 'Fin de cursus', spv: 'Devient SPV' };
+  function vuePassage() {
+    const E = S.dataE, actifs = E.jsp.filter(j => j.statut === 'Actif').sort((a, b) => a.niveau.localeCompare(b.niveau) || a.label.localeCompare(b.label, 'fr'));
+    if (!passage) { passage = {}; actifs.forEach(j => passage[j.id] = j.niveau === 'JSP4' ? 'fin' : 'passe'); }
+    const nRep = (E.report || []).length, cpt = {}; Object.values(passage).forEach(v => cpt[v] = (cpt[v] || 0) + 1);
+    let h = '', niv = '';
+    actifs.forEach(j => {
+      if (j.niveau !== niv) { niv = j.niveau; h += '<div class="mois">' + niv + '</div>'; }
+      const i = ['JSP1', 'JSP2', 'JSP3', 'JSP4'].indexOf(j.niveau), opts = (i < 3 ? [{ v: 'passe', t: 'Passe en JSP' + (i + 2) }] : [{ v: 'fin', t: 'Fin de cursus' }])
+        .concat([{ v: 'redouble', t: 'Redouble ' + j.niveau }, { v: 'spv', t: 'Devient SPV' }, { v: 'quitte', t: 'Quitte la section' }]);
+      h += '<div class="pass-l"><span>' + esc(nomJsp(j)) + '</span><select data-act-change="passage" data-jid="' + esc(j.id) + '" class="pass-' + passage[j.id] + '">' + options(opts, passage[j.id]) + '</select></div>';
+    });
+    return '<div class="bloc"><h3>Passage de niveau</h3><p class="petit">À faire en fin de saison, quand tout est reporté dans GestJSP. Chaque JSP est réglé sur « passe » (JSP4 : fin de cursus). ' +
+      '« Quitte », « fin de cursus » et « devient SPV » retirent le JSP : son nom reste en gris, son historique est gardé.</p>' +
+      (nRep ? '<div class="alerte">⚠️ ' + nRep + ' évaluation(s) encore à reporter dans GestJSP. <button class="btn lien" data-act="jspvue" data-v="report">Voir</button></div>' : '') +
+      h + '<div class="info" style="margin-top:12px">' + Object.keys(PASSAGE_LIB).filter(k => cpt[k]).map(k => PASSAGE_LIB[k] + ' : ' + cpt[k]).join(' · ') + '</div>' +
+      '<div class="btns"><button class="btn principal" data-act="passageok">Valider le passage de niveau</button><button class="btn contour" data-act="passagereset">Tout remettre par défaut</button></div></div>';
+  }
+
   /* ---------- Panneaux (détail, formulaire, commentaire) ---------- */
   function ouvrirPanneau(html) {
     document.documentElement.classList.add('panneau-ouvert');
@@ -1121,7 +1232,8 @@
       '<dl>' + ligne('Lieu', c.lieu) + ligne('Leader', c.leader || 'Aucun') + ligne('Encadrants', [c.enc2, c.enc3].filter(Boolean).join(', ')) +
       ligne('UV', c.uv) + ligne('Objectifs', c.objectifs) + ligne('Matériel', c.materiel) + ligne('Justification', c.justification) +
       ligne('Commentaires', c.commentaire) + (c.valideLe ? ligne('Validé le', quand(c.valideLe)) : '') + '</dl>' +
-      (h.length ? '<div class="btns">' + h.join('') + '</div>' : '') + '</div>');
+      (h.length ? '<div class="btns">' + h.join('') + '</div>' : '') +
+      (c.n && !c.envoi ? '<div class="btns"><button class="btn contour" data-act="pdffiche" data-n="' + c.n + '">📄 Fiche de cours (PDF)</button></div>' : '') + '</div>');
   }
 
   function ouvrirFormulaire(c) {
@@ -1419,6 +1531,51 @@
         break;
       }
 
+      /* Exports PDF */
+      case 'pdfmois': {
+        const l = moisSaison(), cur = auj().slice(0, 7);
+        ouvrirPanneau('<h2>📄 Planning du mois</h2><div class="champ large" style="margin-top:10px"><label>Mois</label><select id="pdfMois">' + options(l.map(x => ({ v: x.v, t: x.t })), l.some(x => x.v === cur) ? cur : l[0].v) + '</select></div>' +
+          '<div class="btns"><button class="btn principal" data-act="pdfmoisok">Créer le PDF</button></div>'); break;
+      }
+      case 'pdfmoisok': { const m = document.getElementById('pdfMois').value; exporter('export.mois', { mois: m }, 'planning', 'Planning ' + (moisSaison().find(x => x.v === m) || {}).t); break; }
+      case 'pdffiche': exporter('export.fiche', { n: n }, 'planning', 'Fiche du cours n° ' + n); break;
+      case 'pdfsuivi': exporter('export.fiche', { id: el.getAttribute('data-id') }, 'fiche', 'Fiche de suivi ' + el.getAttribute('data-id')); break;
+      case 'pdfrapport': exporter('export.rapport', { nom: el.getAttribute('data-nom') }, 'planning', 'Rapport ' + el.getAttribute('data-nom')); break;
+      case 'pdfstats': exporter('export.stats', {}, el.getAttribute('data-m'), 'Statistiques ' + (el.getAttribute('data-m') === 'fiche' ? 'des fiches de suivi' : 'du planning')); break;
+      case 'pdfbilan': { const j = S.dataE.jsp.find(x => x.id === el.getAttribute('data-jid')); exporter('export.bilan', { jid: el.getAttribute('data-jid') }, 'eval', 'Bilan de ' + (j ? nomJsp(j) : '')); break; }
+      case 'partagerpdf': {
+        const f = pdfCourants[Number(el.getAttribute('data-i'))]; if (!f) break;
+        try { await navigator.share({ files: [new File([f.blob], f.nom, { type: 'application/pdf' })], title: f.nom }); } catch (e) { }
+        break;
+      }
+
+      /* Statistiques et fin de saison */
+      case 'statsaison': statSaison = el.getAttribute('data-v'); rendre(); break;
+      case 'passagereset': passage = null; rendre(); break;
+      case 'passageok': {
+        const cpt = {}; Object.values(passage).forEach(v => cpt[v] = (cpt[v] || 0) + 1);
+        if (!confirm('Valider le passage de niveau ?\n' + Object.keys(PASSAGE_LIB).filter(k => cpt[k]).map(k => '• ' + PASSAGE_LIB[k] + ' : ' + cpt[k]).join('\n') + '\n\nLes niveaux changent dans le Livret. L\'historique est conservé.')) break;
+        ajouterOp('jsp.passage', { decisions: Object.assign({}, passage) }, 'Passage de niveau (' + Object.keys(passage).length + ' JSP)', 'eval');
+        passage = null; jspVue = 'liste'; rendre(); break;
+      }
+      case 'jspretirer': {
+        const jid = el.getAttribute('data-jid'), j = S.dataE.jsp.find(x => x.id === jid);
+        const motif = window.prompt('Retirer ' + nomJsp(j) + ' de la section ?\nMotif (facultatif) :', ''); if (motif === null) break;
+        j.statut = 'Archivé'; ajouterOp('jsp.retirer', { jid: jid, motif: motif }, 'Retrait de ' + nomJsp(j), 'eval'); break;
+      }
+      case 'jspreintegrer': {
+        const jid = el.getAttribute('data-jid'), j = S.dataE.jsp.find(x => x.id === jid);
+        if (!confirm('Réintégrer ' + nomJsp(j) + ' en ' + j.niveau + ' ?')) break;
+        j.statut = 'Actif'; ajouterOp('jsp.reintegrer', { jid: jid, niveau: j.niveau }, 'Réintégration de ' + nomJsp(j), 'eval'); break;
+      }
+      case 'jspeffacer': {
+        const jid = el.getAttribute('data-jid'), j = S.dataE.jsp.find(x => x.id === jid);
+        if (!confirm('Effacer définitivement ' + nomJsp(j) + ' ?\nSon nom sera remplacé par « JSP retiré » dans le Livret et les fiches de suivi. Ce n\'est pas réversible.')) break;
+        const ok = window.prompt('Pour confirmer, tape EFFACER :', ''); if (!ok || ok.trim().toUpperCase() !== 'EFFACER') { toast('Effacement annulé.'); break; }
+        ajouterOp('jsp.effacer', { jid: jid }, 'Effacement d\'un JSP', 'eval');
+        jspVue = 'liste'; jspSel = null; rendre(); break;
+      }
+
       /* Suivi des JSP */
       case 'jspvue': jspVue = el.getAttribute('data-v'); rendre(); window.scrollTo(0, 0); break;
       case 'jspniv': jspNiv = el.getAttribute('data-v'); rendre(); break;
@@ -1483,6 +1640,8 @@
         if (vide) o.f = preremplir(ficheVide(), S.soiree.date, o.niveau);
         sauver(); rendre(); break;
       }
+      case 'passage': passage[el.getAttribute('data-jid')] = el.value; rendre(); break;
+      case 'jspretires': jspRetires = el.checked; rendre(); break;
       case 'matveh': matFiltre.veh = el.value; const r = document.getElementById('matRes'); if (r) r.innerHTML = resultatsMateriel(); break;
     }
   }
