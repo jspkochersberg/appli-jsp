@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.2 (étapes 1 et 2 : planning, soirée, présences, fiche de suivi, délégations)
+/* Gestion section JSP — v1.3 (étapes 1 et 2 : planning, soirée, présences, fiche de suivi, délégations, utilisateurs)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -11,7 +11,7 @@
   const JOURS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
   const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
   const NIVEAUX_FICHE = ['JSP1', 'JSP2', 'JSP3', 'JSP4', 'JSP1+JSP2', 'JSP1+JSP3', 'JSP2+JSP3', 'JSP1+JSP2+JSP3'];
-  const MAX_ONGLETS = 5, MAX_MAT = 12;
+  const MAX_ONGLETS = 5, MAX_MAT = 12, NOTE_DEFAUT = 4;
 
   class ErreurReseau extends Error { }
   const app = document.getElementById('app');
@@ -73,6 +73,13 @@
     if (rep.notifs) S.data.notifs = rep.notifs;
     if (rep.delegations) S.data.delegations = rep.delegations;
     if (typeof rep.agenda === 'boolean') S.data.user.agenda = rep.agenda;
+    if (rep.personnes) S.data.personnes = rep.personnes;
+    if (rep.user) Object.assign(S.data.user, rep.user);
+    if (rep.utilisateurs) {
+      S.data.utilisateurs = rep.utilisateurs;
+      const soi = rep.utilisateurs.find(x => x.id === S.data.user.id);
+      if (soi && soi.code && soi.code !== S.code) S.code = soi.code; // mon propre code vient d'être changé
+    }
   }
 
   function refusSurOnglet(op) {
@@ -95,6 +102,7 @@
         .map(x => appel('sync', null, x[0]).then(r => [x, r], () => [x, null])));
       autres.forEach(([x, r]) => {
         if (r && r.ok) S[x[1]] = r;
+        else if (r && r.auth === false) { } // code tout juste créé ou changé : ces modules le reconnaissent sous une minute
         else if (r) derniereErreur = 'Module ' + (x[0] === 'fiche' ? 'fiche de suivi' : 'évaluation') + ' : ' + r.erreur;
       });
       S.derniereSync = new Date().toISOString();
@@ -113,6 +121,7 @@
         try { rep = await appel(op.action, Object.assign({ cle: op.cle }, op.donnees), op.module); }
         catch (e) { horsLigne = true; derniereErreur = e.message; op.essais = (op.essais || 0) + 1; sauver(); break; }
         horsLigne = false;
+        if (rep.auth === false && (op.module || 'planning') !== 'planning') { derniereErreur = 'Code pas encore reconnu par le module ' + (op.module === 'fiche' ? 'fiche' : 'présences') + ', nouvel essai dans un instant'; break; }
         if (rep.auth === false) { enCours = false; deconnexionForcee(); return; }
         if (!rep.ok && /occupé/i.test(rep.erreur || '')) { derniereErreur = rep.erreur; break; }
         S.outbox.shift();
@@ -193,7 +202,7 @@
     return (vide !== undefined ? '<option value="">' + esc(vide) + '</option>' : '') +
       liste.map(x => { const v = typeof x === 'object' ? x.v : x, t = typeof x === 'object' ? x.t : x; return '<option value="' + esc(v) + '"' + (String(v) === String(choisi) ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('');
   }
-  function nomJsp(j) { const n = String(j.nom || '').trim(), p = String(j.prenom || '').trim(); return (n.charAt(0).toUpperCase() + n.slice(1).toLowerCase().replace(/(^|[\s-])\S/g, x => x.toUpperCase()) + ' ' + p).trim(); }
+  function nomJsp(j) { const n = String(j.nom || '').trim().toLowerCase().replace(/(^|[\s'-])\S/g, x => x.toUpperCase()), p = String(j.prenom || '').trim(); return (n + ' ' + p).trim(); }
 
   /* ---------- Droits (mêmes règles que le serveur) ---------- */
   const moi = () => S.data.user;
@@ -255,17 +264,20 @@
       '</span>' + lib + (n ? '<span class="pastille">' + n + '</span>' : '') + '</button>';
     const y = window.scrollY;
     app.innerHTML =
-      '<header class="entete"><h1>' + esc(d.section || 'Gestion section JSP') + '</h1><div class="sous">' + esc(d.user.nom) + '</div></header>' +
-      '<button class="etat" id="etat" data-act="actualiser"></button>' +
+      '<div class="haut" id="haut"><header class="entete"><h1>' + esc(d.section || 'Gestion section JSP') + '</h1><div class="sous">' + esc(d.user.nom) + '</div></header>' +
+      '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main class="' + (vue === 'soiree' ? 'large' : '') + '">' + contenu + '</main>' +
       (vue === 'planning' && dr.proposer ? '<button class="fab" data-act="nouveau">＋ Cours</button>' : '') +
       '<nav class="nav">' + onglet('planning', '📅', 'Planning') + (droitSoiree() ? onglet('soiree', '📝', 'Soirée') : '') +
       (dr.valider ? onglet('valider', '✅', 'À valider', nbVal) : '') +
       onglet('notifs', '🔔', 'Notifs', nbNotif) + onglet('profil', '👤', 'Profil') + '</nav>';
     window.scrollTo(0, y);
-    majEtat();
+    majEtat(); majHaut();
     if (vue === 'soiree') majCalculs();
   }
+  /** Hauteur du bloc fixe (titre + bandeau) : sert à coller le mois juste en dessous. */
+  function majHaut() { const h = document.getElementById('haut'); if (h) document.documentElement.style.setProperty('--hautH', h.offsetHeight + 'px'); }
+  window.addEventListener('resize', majHaut);
 
   function majEtat() {
     const el = document.getElementById('etat');
@@ -280,6 +292,7 @@
     else txt = 'À jour · ' + maj + (S.refus.length ? ' · ' + S.refus.length + ' refus à voir (Profil)' : '');
     el.className = 'etat ' + cls;
     el.innerHTML = '<span class="point"></span><span>' + esc(txt) + '</span>';
+    majHaut();
   }
 
   /* ================= PLANNING ================= */
@@ -344,17 +357,18 @@
     return l.map(n => '<button class="notif' + (n.lu ? '' : ' nonlu') + '" data-act="notif" data-n="' + (n.n || '') + '"><div class="quand">' + esc(quand(n.date)) + '</div>' + esc(n.texte) + '</button>').join('');
   }
 
+  const ROLES_LIB = { PEDA: 'Responsable pédagogique', PLAN: 'Responsable planning', NIV: 'Responsable de niveau', ENC: 'Encadrant', RENF: 'Renfort' };
   function vueProfil() {
-    const d = S.data, u = d.user;
-    const roles = { PEDA: 'Responsable pédagogique', PLAN: 'Responsable planning', NIV: 'Responsable de niveau', ENC: 'Encadrant', RENF: 'Renfort' };
+    const d = S.data, u = d.user, roles = ROLES_LIB;
     const file = S.outbox.length ? '<ul class="file">' + S.outbox.map(o => '<li>' + esc(o.libelle) + ' <span class="petit">(' + esc(quand(o.cree)) + ')</span></li>').join('') + '</ul>' : '<p class="petit">Rien en attente : tout est envoyé.</p>';
     const refus = S.refus.length ? '<div class="bloc"><h3>Envois refusés par le serveur</h3>' + S.refus.map((r, i) =>
       '<div class="alerte rouge"><b>' + esc(r.libelle) + '</b><br>' + esc(r.erreur) + '<br>' +
       (r.op.action === 'cours.enregistrer' ? '<button class="btn lien" data-act="reprendre" data-i="' + i + '">Reprendre la saisie</button> · ' : '') +
       '<button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer</button></div>').join('') + '</div>' : '';
     return '<div class="bloc"><h3>' + esc(u.nom) + '</h3><div class="petit">' + u.roles.map(r => roles[r]).filter(Boolean).reverse().join(' · ') +
-      (u.niveaux.length ? ' (' + u.niveaux.join(', ') + ')' : '') + '</div><div class="petit">' + esc(u.email || 'Pas d\'e-mail enregistré') + '</div></div>' +
-      blocDelegations() +
+      (u.niveaux.length ? ' (' + u.niveaux.join(', ') + ')' : '') + '</div><div class="petit">' + esc(u.email || 'Pas d\'e-mail enregistré') + '</div>' +
+      '<button class="btn lien" data-act="monmail">' + (u.email ? 'Modifier mon e-mail' : 'Ajouter mon e-mail') + '</button></div>' +
+      blocUtilisateurs() + blocDelegations() +
       '<div class="bloc"><h3>Agenda de la section</h3><p class="petit">Les cours validés de « ' + esc(d.agenda && d.agenda.nom || 'Planning JSP') + ' » dans ton propre agenda, mis à jour automatiquement.</p>' +
       (u.agenda ? '<div class="btns"><a class="btn principal" style="text-align:center;text-decoration:none" href="' + esc(d.agenda.lien) + '" target="_blank" rel="noopener">Ouvrir dans Google Agenda</a>' +
         '<button class="btn contour" data-act="agenda" data-v="non">Me désabonner</button></div>'
@@ -364,6 +378,56 @@
       '<div class="btns"><button class="btn contour" data-act="actualiser">Actualiser</button><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div></div>' +
       '<p class="petit" style="text-align:center">Gestion section JSP · version ' + esc(CFG.VERSION || '') + ' · API planning ' + esc(d.version || '') +
       (S.dataF ? ' · fiche ' + esc(S.dataF.version) : '') + (S.dataE ? ' · évaluation ' + esc(S.dataE.version) : '') + '</p>';
+  }
+
+  /* ---------- Utilisateurs (Profil, responsable pédagogique seulement) ---------- */
+  function blocUtilisateurs() {
+    if (!aRole('PEDA')) return '';
+    const l = S.data.utilisateurs;
+    if (!l) return '<div class="bloc"><h3>Utilisateurs</h3><p class="petit">La liste apparaîtra à la prochaine mise à jour (il faut l\'API planning 1.2).</p></div>';
+    const att = S.outbox.filter(x => /^user\./.test(x.action)).length;
+    const nbA = l.filter(x => x.actif).length;
+    return '<div class="bloc"><div class="bloc-tete"><h3>Utilisateurs</h3><span class="petit">' + nbA + ' actif(s) · ' + (l.length - nbA) + ' désactivé(s)</span></div>' +
+      (att ? '<div class="alerte" style="margin:8px 0">⏳ ' + att + ' modification(s) en attente d\'envoi : la liste se mettra à jour ensuite.</div>' : '') +
+      l.map(x => '<button class="user' + (x.actif ? '' : ' inactif') + '" data-act="userouvrir" data-id="' + esc(x.id) + '"><div class="user-l1"><b>' + esc(x.nom) + '</b>' +
+        (x.actif ? '' : '<span class="statut brouillon">désactivé</span>') + (x.roles.indexOf('RENF') >= 0 ? '<span class="badge">renfort</span>' : '') + '</div>' +
+        '<div class="petit">' + esc(rolesTexte(x.roles)) + (x.niveaux.length ? ' · ' + esc(x.niveaux.join(', ')) : '') + '</div>' +
+        '<div class="petit">' + (x.code ? 'Code <span class="code-mini">' + esc(x.code) + '</span>' : 'Sans code') + (x.email ? ' · ' + esc(x.email) : ' · pas d\'e-mail') + '</div></button>').join('') +
+      '<div class="btns"><button class="btn principal" data-act="userajout">＋ Ajouter un utilisateur</button></div></div>';
+  }
+  function rolesTexte(r) { const l = ['PEDA', 'PLAN', 'NIV', 'RENF'].filter(k => r.indexOf(k) >= 0).map(k => ROLES_LIB[k]); return l.length ? l.join(' · ') : ROLES_LIB.ENC; }
+
+  function formUtilisateur(x) {
+    const soi = !!x && x.id === moi().id, r = x ? x.roles : [], nv = x ? x.niveaux : [];
+    const code = !x ? '' : '<div class="code-bloc"><div class="petit">Code personnel</div>' + (x.code ?
+      '<div class="code">' + esc(x.code) + '</div><div class="btns"><button class="btn contour" type="button" data-act="usercopier" data-id="' + esc(x.id) + '">Copier</button>' +
+      '<button class="btn contour" type="button" data-act="userpartager" data-id="' + esc(x.id) + '">Envoyer</button>' +
+      '<button class="btn contour" type="button" data-act="usercode" data-id="' + esc(x.id) + '">Nouveau code</button></div>' :
+      '<p class="petit">Pas de code : cette personne ne peut pas se connecter à l\'appli.</p><div class="btns"><button class="btn contour" type="button" data-act="usercode" data-id="' + esc(x.id) + '">Créer un code</button></div>') + '</div>';
+    return '<h2>' + (x ? esc(x.nom) : 'Nouvel utilisateur') + '</h2>' +
+      (x ? '<div class="petit">' + (x.actif ? 'Accès actif' : 'Accès désactivé') + ' · ' + (x.connexion ? 'dernière connexion le ' + esc(x.connexion) : 'jamais connecté(e)') + (x.agenda ? ' · abonné(e) à l\'agenda' : '') + '</div>' : '') +
+      code +
+      '<form id="fUser" class="champs" style="margin-top:12px" onsubmit="return false">' +
+      (x ? '' : '<div class="champ large"><label>Nom Prénom <span class="oblig">*</span></label><input name="nom" placeholder="ex. Dupont Marie" autocomplete="off" autocapitalize="words">' +
+        '<div class="petit">Comme dans le planning : nom puis prénom. Il ne pourra plus être changé depuis l\'appli.</div></div>') +
+      '<div class="champ large"><label>E-mail</label><input type="email" name="email" value="' + esc(x ? x.email : '') + '" autocomplete="off" autocapitalize="none" spellcheck="false"></div>' +
+      '<div class="champ large"><label>Rôles</label><div class="cases">' + ['PEDA', 'PLAN', 'NIV', 'RENF'].map(k => '<label><input type="checkbox" name="role" value="' + k + '"' +
+        (r.indexOf(k) >= 0 ? ' checked' : '') + (soi && k === 'PEDA' ? ' disabled' : '') + '> ' + ROLES_LIB[k] + (k === 'RENF' ? ' (SPV)' : '') + '</label>').join('') +
+      '</div><div class="petit">Sans rôle coché : encadrant. Les rôles se cumulent.</div></div>' +
+      '<div class="champ large"><label>Responsable des niveaux</label><div class="cases">' + ['JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => '<label><input type="checkbox" name="niv" value="' + n + '"' +
+        (nv.indexOf(n) >= 0 ? ' checked' : '') + '> ' + n + '</label>').join('') + '</div><div class="petit">Pour un responsable de niveau : il saisit les présences de ces niveaux.</div></div>' +
+      (x ? '<div class="champ large"><div class="cases"><label><input type="checkbox" name="mails"' + (x.mails ? ' checked' : '') + '> Reçoit les e-mails de l\'appli</label>' +
+        '<label><input type="checkbox" name="actif"' + (x.actif ? ' checked' : '') + (soi ? ' disabled' : '') + '> Accès actif</label></div>' +
+        (soi ? '<div class="petit">Tu ne peux ni désactiver ton propre accès ni retirer ton rôle de responsable pédagogique.</div>' : '<div class="petit">Désactiver bloque la connexion sans rien effacer ; la personne peut être réactivée plus tard.</div>') + '</div>'
+        : '<div class="champ large"><div class="cases"><label><input type="checkbox" name="avecCode"> Créer un code aussi pour un renfort</label></div><div class="petit">Un code est créé d\'office pour tous, sauf pour un renfort.</div></div>') +
+      '<p id="errUser" class="alerte rouge champ large" style="display:none;margin:0"></p>' +
+      '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="userenreg" data-id="' + (x ? esc(x.id) : '') + '">' + (x ? 'Enregistrer' : 'Ajouter') + '</button>' +
+      '<button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>';
+  }
+  const MAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+  function texteCode(x) { return 'Bonjour ' + x.nom.split(' ').slice(-1)[0] + ', voici ton code personnel pour l\'appli Gestion section JSP : ' + x.code + '\nAdresse de l\'appli : ' + location.origin + location.pathname.replace(/index\.html$/, ''); }
+  async function copier(t) {
+    try { await navigator.clipboard.writeText(t); toast('Copié.'); } catch (e) { window.prompt('Copie ce texte :', t); }
   }
 
   /* ---------- Délégations (Profil) ---------- */
@@ -411,7 +475,7 @@
     const so = S.soiree;
     if (!so || !so.onglets || !so.onglets.length) return bascule + vuePreparation();
     let o = ongletParId(so.actif) || so.onglets[0]; so.actif = o.id;
-    const tabs = so.onglets.map(x => '<button class="tab' + (x.id === o.id ? ' actif' : '') + '" data-act="tab" data-id="' + x.id + '">' + esc(x.niveau || '?') +
+    const tabs = so.onglets.map(x => '<button class="tab' + (x.id === o.id ? ' actif' : '') + (x.archive ? ' archivee-tab' : '') + '" data-act="tab" data-id="' + x.id + '">' + esc(x.niveau || '?') +
       (x.archive ? ' ✓' : x.archiveEnAttente ? ' ⏳' : '') + '</button>').join('') +
       (so.onglets.length < MAX_ONGLETS ? '<button class="tab plus" data-act="ajouteronglet" aria-label="Ajouter un onglet">＋</button>' : '');
     const lv = niveauxDe(o.niveau), peutF = droitFiche(so.date, o.niveau), presOk = lv.some(n => droitPres(so.date, n));
@@ -425,6 +489,8 @@
       '<div class="onglet-tete"><div class="champ"><label>Niveau de cette fiche</label><select data-act-change="ongletniveau"' + (verrou ? ' disabled' : '') + '>' +
       options(NIVEAUX_FICHE, o.niveau) + '</select></div>' +
       '<button class="btn lien" data-act="fermeronglet">Fermer cet onglet</button></div>' +
+      (o.archive ? '<div class="bandeau-ok">✓ Fiche de suivi ' + esc(o.niveau) + ' archivée · ' + esc(o.archive.id) + ' · ' + esc(quand(o.archive.quand)) + '</div>'
+        : o.archiveEnAttente ? '<div class="bandeau-att">⏳ Fiche ' + esc(o.niveau) + ' prête : archivage dès que le réseau revient</div>' : '') +
       '<div class="filtres">' + (presOk ? '<button class="puce' + (o.section === 'presences' ? ' actif' : '') + '" data-act="section" data-v="presences">Présences et suivi des JSP</button>' : '') +
       (peutF ? '<button class="puce' + (o.section === 'fiche' ? ' actif' : '') + '" data-act="section" data-v="fiche">Fiche de suivi</button>' : '') + '</div>' +
       (!presOk && !peutF ? '<div class="alerte">Tu n\'as pas de droit sur ' + esc(o.niveau) + ' ce jour-là.</div>' :
@@ -475,16 +541,22 @@
     const deb = cours.map(c => minutes(c.heure)).filter(x => x != null);
     if (deb.length) { const d0 = Math.min(...deb); f.debut = hhmm(d0); f.fin = hhmm(d0 + Math.round(cours.reduce((a, c) => a + (c.duree || 0), 0) * 60)); }
     cours.forEach(c => { if (c.lieu && lieux.indexOf(c.lieu) >= 0 && f.lieux.indexOf(c.lieu) < 0) f.lieux.push(c.lieu); });
-    cours.forEach(c => {
-      if (c.leader) f.encadrants[c.leader] = { present: true, leader: true };
-      [c.enc2, c.enc3].filter(Boolean).forEach(n => { if (!f.encadrants[n]) f.encadrants[n] = { present: true, leader: false }; });
-    });
+    // Encadrement : rien n'est coché d'office, c'est à cocher selon qui est vraiment là.
     if (S.dataF) {
       const seqs = [];
       cours.forEach(c => S.dataF.programme.filter(p => p.intitule === c.theme && lv.indexOf(p.cycle) >= 0).forEach(p => { if (seqs.indexOf(p.lib) < 0) seqs.push(p.lib); }));
       seqs.slice(0, 4).forEach((s, i) => f.sequences[i] = s);
     }
     return f;
+  }
+
+  /** Leader du cours : celui coché dans la fiche, sinon celui prévu au planning ce jour-là pour ce niveau. */
+  function leaderDuCours(o) {
+    const coche = Object.keys(o.f.encadrants).find(n => o.f.encadrants[n].leader);
+    if (coche) return coche;
+    const lv = niveauxDe(o.niveau), c = (S.data.cours || []).filter(x => x.date === S.soiree.date && x.statut !== ST.REV && x.leader && cyclesDe(x.tranche).some(y => lv.indexOf(y) >= 0))
+      .sort((a, b) => (a.heure || '').localeCompare(b.heure || ''))[0];
+    return c ? c.leader : '';
   }
 
   function nouvelOnglet(date, niveau, base) {
@@ -506,12 +578,13 @@
     const date = S.soiree.date, k = date + '|' + niv, srv = S.dataE && S.dataE.seancesAppli ? S.dataE.seancesAppli[k] : null;
     const cours = (S.data.cours || []).filter(c => c.date === date && c.statut !== ST.REV && cyclesDe(c.tranche).indexOf(niv) >= 0);
     const lignes = {};
-    jspDuNiveau(niv).forEach(j => lignes[j.id] = { pres: 'Présent', presObs: '', disc: '', discObs: '', motiv: '', motivObs: '', rem: '' });
-    if (srv) srv.lignes.forEach(l => { lignes[l.jid] = Object.assign({ pres: 'Présent', presObs: '', disc: '', discObs: '', motiv: '', motivObs: '', rem: '' }, l); });
+    jspDuNiveau(niv).forEach(j => lignes[j.id] = ligneDefaut());
+    if (srv) srv.lignes.forEach(l => { lignes[l.jid] = Object.assign(ligneDefaut(), { disc: '', motiv: '' }, l); });
     o.p[niv] = { type: 'Cours / manœuvre', intitule: cours.map(c => c.theme).filter((x, i, a) => a.indexOf(x) === i).join(' + '), lignes: lignes,
       envoye: srv ? 'serveur' : null, modifie: false, enAttente: null };
     return o.p[niv];
   }
+  function ligneDefaut() { return { pres: 'Présent', presObs: '', disc: NOTE_DEFAUT, discObs: '', motiv: NOTE_DEFAUT, motivObs: '', rem: '' }; }
   function jspDuNiveau(niv) { return (S.dataE ? S.dataE.jsp : []).filter(j => j.niveau === niv && j.statut === 'Actif').sort((a, b) => a.label.localeCompare(b.label, 'fr')); }
 
   function ligneJsp(o, niv, j, l) {
@@ -535,11 +608,11 @@
         '<div class="petit" id="cpt-' + niv + '">' + c.Présent + ' présent(s) · ' + c.Retard + ' retard(s) · ' + c.Absent + ' absent(s)</div>' +
         '<div class="champs" style="margin:10px 0"><div class="champ"><label>Type de séance</label><select data-pf="type" data-niv="' + niv + '">' + options(S.dataE.types, p.type) + '</select></div>' +
         '<div class="champ"><label>Intitulé (contenu)</label><input data-pf="intitule" data-niv="' + niv + '" value="' + esc(p.intitule) + '"></div></div>' +
-        (jsps.length ? jsps.map(j => ligneJsp(o, niv, j, p.lignes[j.id] || (p.lignes[j.id] = { pres: 'Présent', presObs: '', disc: '', discObs: '', motiv: '', motivObs: '', rem: '' }))).join('')
+        (jsps.length ? jsps.map(j => ligneJsp(o, niv, j, p.lignes[j.id] || (p.lignes[j.id] = ligneDefaut()))).join('')
           : '<div class="vide">Aucun JSP actif en ' + niv + '.</div>') +
         '<div class="btns"><button class="btn principal" data-act="envoyerpres" data-niv="' + niv + '"' + (p.enAttente || !jsps.length ? ' disabled' : '') + '>' +
         (p.envoye ? 'Renvoyer les présences ' + niv : 'Enregistrer les présences ' + niv) + '</button></div>' +
-        '<p class="petit">Discipline et motivation : 1 = insuffisant · 2 = fragile · 3 = bien · 4 = très bien. Toucher à nouveau une note l\'efface.</p></div>';
+        '<p class="petit">Discipline et motivation : 1 = insuffisant · 2 = fragile · 3 = bien · 4 = très bien. Tout le monde part à 4 : ne change que ce qui s\'en écarte. Toucher à nouveau une note l\'efface.</p></div>';
     }).join('');
   }
 
@@ -600,9 +673,10 @@
         '<input type="checkbox" data-enc="' + esc(p.nom) + '" data-k="present"' + (e.present ? ' checked' : '') + ' aria-label="Présent">' +
         '<input type="checkbox" data-enc="' + esc(p.nom) + '" data-k="leader"' + (e.leader ? ' checked' : '') + ' aria-label="Leader"></div>'; }).join('') +
       '<div class="info" id="calcEnc" style="margin-top:8px"></div>' +
-      '<details' + (f.intervenants.some(i => i && (i.nom || i.structure || i.role)) ? ' open' : '') + '><summary>Intervenants extérieurs</summary><div class="champs">' +
-      [0, 1, 2].map(i => { const v = f.intervenants[i] || {}; return ['nom', 'structure', 'role'].map(k => '<div class="champ"><label>' + (k === 'nom' ? 'Nom ' + (i + 1) : k === 'structure' ? 'Structure' : 'Rôle') + '</label><input data-iv="' + i + '" data-k="' + k + '" value="' + esc(v[k]) + '"></div>').join(''); }).join('') +
-      '</div></details>' + '<div class="champs" style="margin-top:8px">' + zone('notesEncadrement', 'Notes encadrement') + '</div></div>' +
+      '<details' + (f.intervenants.some(i => i && (i.nom || i.structure || i.role)) ? ' open' : '') + '><summary>Intervenants extérieurs</summary>' +
+      [0, 1, 2].map(i => { const v = f.intervenants[i] || {}; return '<div class="iv"><div class="iv-titre">Intervenant ' + (i + 1) + '</div><div class="champs">' +
+        [['nom', 'Nom'], ['structure', 'Structure'], ['role', 'Rôle']].map(k => '<div class="champ"><label>' + k[1] + '</label><input data-iv="' + i + '" data-k="' + k[0] + '" value="' + esc(v[k[0]]) + '"></div>').join('') + '</div></div>'; }).join('') +
+      '</details>' + '<div class="champs" style="margin-top:8px">' + zone('notesEncadrement', 'Notes encadrement') + '</div></div>' +
 
       '<div class="bloc"><h3>Organisation du cours</h3><div class="champs">' +
       [0, 1, 2, 3].map(i => '<div class="champ large"><label>Séquence ' + (i + 1) + '</label><select data-seq="' + i + '">' + options(progr.concat(f.sequences[i] && progr.indexOf(f.sequences[i]) < 0 ? [f.sequences[i]] : []), f.sequences[i], '—') + '</select></div>').join('') +
@@ -635,18 +709,21 @@
 
       '<div class="bloc"><h3>Archivage</h3><div class="cases">' + cas('confirme', 'Je confirme que la fiche est complète et relue') + '</div>' +
       '<p id="errFiche" class="alerte rouge" style="display:none;margin-top:10px"></p>' +
-      '<div class="btns"><button class="btn principal" data-act="archiver">Archiver la fiche ' + esc(o.niveau) + '</button></div>' +
-      '<p class="petit">Une fois archivée, la fiche est figée dans le Sheet. Une correction s\'ajoute ensuite comme erratum.</p></div></div>';
+      '<div class="btns"><button class="btn principal" data-act="archiver">Archiver la fiche ' + esc(o.niveau) + '</button>' +
+      '<button class="btn contour" data-act="viderfiche">Vider la fiche sans archiver</button></div>' +
+      '<p class="petit">Une fois archivée, la fiche est figée dans le Sheet. Une correction s\'ajoute ensuite comme erratum. « Vider » remet la fiche comme à l\'ouverture (infos du planning) sans rien envoyer ; les présences ne sont pas touchées.</p></div></div>';
   }
 
   function blocMateriel(o) {
     const f = o.f, F = S.dataF, noms = (S.data.personnes || []).map(p => p.nom);
+    f.materiel.forEach(m => ['respAcquisition', 'respRearmement'].forEach(k => { if (m[k] && noms.indexOf(m[k]) < 0) noms.push(m[k]); }));
     const lignes = f.materiel.map((m, i) => '<div class="mat"><div class="mat-tete"><b>' + esc((m.veh ? m.veh + ' · ' : '') + m.des) + '</b><button class="btn lien" data-act="delmat" data-i="' + i + '">Retirer</button></div><div class="champs">' +
       [['operationnel', 'Opérationnel', F.options.ouiNon], ['etat', 'État après cours', F.options.etat], ['rearmement', 'Réarmement', F.options.rearmement],
         ['respAcquisition', 'Resp. acquisition', noms], ['respRearmement', 'Resp. réarmement', noms]].map(x =>
         '<div class="champ"><label>' + x[1] + '</label><select data-mat="' + i + '" data-k="' + x[0] + '">' + options(x[2], m[x[0]], '—') + '</select></div>').join('') +
       '<div class="champ large"><label>Remarques / problèmes</label><input data-mat="' + i + '" data-k="remarques" value="' + esc(m.remarques) + '"></div></div></div>').join('');
-    return '<div class="bloc"><h3>Matériel et logistique <span class="petit">(' + f.materiel.length + '/' + MAX_MAT + ')</span></h3>' + lignes +
+    return '<div class="bloc"><h3>Matériel et logistique <span class="petit">(' + f.materiel.length + '/' + MAX_MAT + ')</span></h3>' +
+      '<p class="petit" style="margin-top:0">Responsable acquisition et réarmement : le leader du cours est proposé, à changer si besoin.</p>' + lignes +
       (f.materiel.length < MAX_MAT ? '<div class="champs" style="margin-top:8px"><div class="champ"><label>Véhicule / emplacement</label><select data-act-change="matveh">' + options(F.listes.vehicules, matFiltre.veh, 'Tous') + '</select></div>' +
         '<div class="champ"><label>Rechercher</label><input id="matq" data-matq="1" value="' + esc(matFiltre.q) + '" placeholder="ex. lance, ARI, lot…"></div></div>' +
         '<div id="matRes">' + resultatsMateriel() + '</div>' +
@@ -735,10 +812,11 @@
 
   /* ---------- Panneaux (détail, formulaire, commentaire) ---------- */
   function ouvrirPanneau(html) {
+    document.documentElement.classList.add('panneau-ouvert');
     couche.innerHTML = '<div class="voile" data-act="fermervoile"><div class="panneau" role="dialog">' +
       '<button class="fermer" data-act="fermer" aria-label="Fermer">✕</button>' + html + '</div></div>';
   }
-  function fermerPanneau() { couche.innerHTML = ''; }
+  function fermerPanneau() { couche.innerHTML = ''; document.documentElement.classList.remove('panneau-ouvert'); }
   function trouverCours(n, cle) { return coursAffiches().find(c => (n && c.n === Number(n)) || (cle && c.cle === cle)); }
 
   function ouvrirDetail(n, cle) {
@@ -787,10 +865,14 @@
       '<div class="champ large"><label>Matériel / logistique</label><textarea name="materiel">' + esc(c.materiel) + '</textarea></div>' +
       '<div class="champ large"><label>Justification (météo, dispo, progression)</label><input name="justification" value="' + esc(c.justification) + '"></div>' +
       '<div class="champ large"><p id="errForm" class="alerte rouge" style="display:none;margin:0"></p><div class="btns">' +
-      '<button class="btn contour" type="button" data-suite="brouillon">' + (c.n && dr.valider ? 'Enregistrer' : 'Brouillon') + '</button>' +
+      '<button class="btn orange" type="button" data-suite="brouillon">' + (c.n && dr.valider ? 'Enregistrer' : 'Brouillon') + '</button>' +
       '<button class="btn principal" type="button" data-suite="envoyer">Envoyer en validation</button>' +
-      (dr.valider ? '<button class="btn vert" type="button" data-suite="valider">Enregistrer et valider</button>' : '') + '</div></div></form>');
+      (dr.valider ? '<button class="btn vert" type="button" data-suite="valider">Enregistrer et valider</button>' : '') +
+      '<button class="btn contour" type="button" id="annulerCours">Annuler</button></div></div></form>');
     const f = document.getElementById('fCours');
+    let touche = false;
+    f.addEventListener('input', () => touche = true); f.addEventListener('change', () => touche = true);
+    document.getElementById('annulerCours').onclick = () => { if (!touche || confirm('Abandonner la saisie de ce cours ?')) fermerPanneau(); };
     const majThemes = () => {
       const cy = cyclesDe(f.tranche.value), vus = {}, l = [];
       d.referentiel.forEach(r => { if (cy.indexOf(r.cycle) >= 0 && !vus[r.theme]) { vus[r.theme] = 1; l.push(r.theme); } });
@@ -887,6 +969,59 @@
       case 'oublierrefus': S.refus.splice(Number(el.getAttribute('data-i')), 1); sauver(); rendre(); break;
       case 'deconnexion': deconnexion(); break;
 
+      /* Mon e-mail */
+      case 'monmail': {
+        const u = moi();
+        ouvrirPanneau('<h2>Mon adresse e-mail</h2><p class="petit">Elle sert aux e-mails de l\'appli et à l\'abonnement à l\'agenda de la section.</p>' +
+          '<div class="champ large"><input type="email" id="monMail" value="' + esc(u.email) + '" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="prenom.nom@exemple.fr"></div>' +
+          '<p id="errMail" class="alerte rouge" style="display:none;margin-top:10px"></p>' +
+          '<div class="btns"><button class="btn principal" data-act="monmailok">Enregistrer</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
+        break;
+      }
+      case 'monmailok': {
+        const v = (document.getElementById('monMail').value || '').trim().toLowerCase(), e = document.getElementById('errMail');
+        if (v && !MAIL_RE.test(v)) { e.textContent = 'Cette adresse ne semble pas valide.'; e.style.display = 'block'; break; }
+        if (v === (moi().email || '').toLowerCase()) { fermerPanneau(); break; }
+        if (!v && !confirm('Retirer ton adresse ? Tu ne recevras plus d\'e-mails de l\'appli.')) break;
+        fermerPanneau(); ajouterOp('moi.email', { email: v }, 'Changement de mon e-mail'); break;
+      }
+
+      /* Utilisateurs (responsable pédagogique) */
+      case 'userajout': ouvrirPanneau(formUtilisateur(null)); break;
+      case 'userouvrir': { const x = (S.data.utilisateurs || []).find(y => y.id === el.getAttribute('data-id')); if (x) ouvrirPanneau(formUtilisateur(x)); break; }
+      case 'usercopier': case 'userpartager': {
+        const x = (S.data.utilisateurs || []).find(y => y.id === el.getAttribute('data-id')); if (!x || !x.code) break;
+        if (act === 'usercopier') { copier(x.code); break; }
+        if (navigator.share) { try { await navigator.share({ title: 'Code appli JSP', text: texteCode(x) }); } catch (e) { } } else copier(texteCode(x));
+        break;
+      }
+      case 'usercode': {
+        const x = (S.data.utilisateurs || []).find(y => y.id === el.getAttribute('data-id')); if (!x) break;
+        const soi = x.id === moi().id;
+        if (!confirm(x.code ? 'Générer un nouveau code pour ' + x.nom + ' ?\nL\'ancien code ne fonctionnera plus' + (soi ? ' : cet appareil passera tout seul au nouveau, tes autres appareils devront se reconnecter.' : ', la personne devra se reconnecter avec le nouveau.') : 'Créer un code pour ' + x.nom + ' ?')) break;
+        fermerPanneau(); ajouterOp('user.code', { id: x.id }, (x.code ? 'Nouveau code' : 'Création d\'un code') + ' pour ' + x.nom); break;
+      }
+      case 'userenreg': {
+        const f = document.getElementById('fUser'), e = document.getElementById('errUser'), id = el.getAttribute('data-id');
+        const val = n => [...f.querySelectorAll('[name=' + n + ']:checked')].map(y => y.value);
+        const email = (f.email.value || '').trim().toLowerCase(), roles = val('role'), niveaux = val('niv');
+        const err = m => { e.textContent = m; e.style.display = 'block'; };
+        if (email && !MAIL_RE.test(email)) { err('Cette adresse e-mail ne semble pas valide.'); break; }
+        if (roles.indexOf('NIV') >= 0 && !niveaux.length) { err('Choisis le ou les niveaux dont la personne est responsable.'); break; }
+        if (!id) {
+          const nom = (f.nom.value || '').trim().replace(/\s+/g, ' ');
+          if (nom.length < 3 || nom.indexOf(' ') < 0) { err('Indique le nom puis le prénom, ex. « Dupont Marie ».'); break; }
+          if ((S.data.utilisateurs || []).some(y => y.nom.toLowerCase() === nom.toLowerCase())) { err(nom + ' existe déjà dans la liste (actif ou désactivé).'); break; }
+          fermerPanneau(); ajouterOp('user.ajouter', { nom: nom, email: email, roles: roles, niveaux: niveaux, avecCode: !!(f.avecCode && f.avecCode.checked) }, 'Ajout de ' + nom);
+        } else {
+          const x = (S.data.utilisateurs || []).find(y => y.id === id); if (!x) break;
+          const actif = f.actif.checked;
+          if (x.actif && !actif && !confirm('Désactiver l\'accès de ' + x.nom + ' ? La personne ne pourra plus se connecter.')) break;
+          fermerPanneau(); ajouterOp('user.modifier', { id: id, email: email, roles: roles, niveaux: niveaux, actif: actif, mails: f.mails.checked }, 'Modification de ' + x.nom);
+        }
+        break;
+      }
+
       /* Délégations */
       case 'delegajout': {
         const f = document.getElementById('fDeleg'), niv = [...f.querySelectorAll('[name=niv]:checked')].map(x => x.value), dr = [...f.querySelectorAll('[name=droit]:checked')].map(x => x.value);
@@ -931,7 +1066,10 @@
       case 'section': o.section = el.getAttribute('data-v'); sauver(); rendre(); window.scrollTo(0, 0); break;
       case 'pres': {
         const niv = el.getAttribute('data-niv'), jid = el.getAttribute('data-jid'), l = o.p[niv].lignes[jid];
-        l.pres = el.getAttribute('data-v'); if (l.pres === 'Absent') { l.disc = ''; l.motiv = ''; } if (l.pres === 'Présent') l.presObs = '';
+        const avant = l.pres; l.pres = el.getAttribute('data-v');
+        if (l.pres === 'Absent') { l.disc = ''; l.motiv = ''; }
+        else if (avant === 'Absent') { if (l.disc === '') l.disc = NOTE_DEFAUT; if (l.motiv === '') l.motiv = NOTE_DEFAUT; }
+        if (l.pres === 'Présent') l.presObs = '';
         o.p[niv].modifie = true; majLigneJsp(o, niv, jid); sauverBientot(); break;
       }
       case 'note': {
@@ -950,17 +1088,25 @@
         const m = S.dataF.materiel.find(x => x.ref === el.getAttribute('data-ref'));
         if (!m || o.f.materiel.length >= MAX_MAT) break;
         if (o.f.materiel.some(x => x.ref === m.ref)) { toast('Déjà dans la liste.'); break; }
-        o.f.materiel.push({ ref: m.ref, veh: m.veh, des: m.des, operationnel: 'Oui', etat: 'Conforme', rearmement: 'OK', respAcquisition: moi().nom, respRearmement: moi().nom, remarques: '' });
+        const ld = leaderDuCours(o);
+        o.f.materiel.push({ ref: m.ref, veh: m.veh, des: m.des, operationnel: 'Oui', etat: 'Conforme', rearmement: 'OK', respAcquisition: ld, respRearmement: ld, remarques: '' });
         sauver(); rendre(); break;
       }
       case 'addmatlibre': {
         const i = document.getElementById('matLibre'), des = (i.value || '').trim();
         if (!des || o.f.materiel.length >= MAX_MAT) break;
-        o.f.materiel.push({ ref: '', veh: '', des: des, operationnel: 'Oui', etat: 'Conforme', rearmement: 'OK', respAcquisition: moi().nom, respRearmement: moi().nom, remarques: '' });
+        const ld = leaderDuCours(o);
+        o.f.materiel.push({ ref: '', veh: '', des: des, operationnel: 'Oui', etat: 'Conforme', rearmement: 'OK', respAcquisition: ld, respRearmement: ld, remarques: '' });
         sauver(); rendre(); break;
       }
       case 'delmat': o.f.materiel.splice(Number(el.getAttribute('data-i')), 1); sauver(); rendre(); break;
       case 'archiver': archiver(o); break;
+      case 'viderfiche': {
+        if (!o || o.archive || o.archiveEnAttente) break;
+        if (!confirm('Vider la fiche de suivi ' + o.niveau + ' ?\nTout ce qui a été saisi dans la fiche est effacé de cet appareil, rien n\'est archivé. Les présences ne sont pas touchées.')) break;
+        o.f = preremplir(ficheVide(), S.soiree.date, o.niveau); matFiltre = { veh: '', q: '' };
+        sauver(); rendre(); window.scrollTo(0, 0); toast('Fiche ' + o.niveau + ' vidée.'); break;
+      }
       case 'annulerarchivage': {
         const cle = o.archiveEnAttente;
         if (enCours && S.outbox[0] && S.outbox[0].cle === cle) { toast('Envoi déjà en cours : impossible de l\'annuler.', true); break; }
