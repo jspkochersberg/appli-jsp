@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.8 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.9 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -1287,7 +1287,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.4.0', fiche: '1.2.0', eval: '1.4.0' };
+  const VERSIONS_API = { planning: '1.4.0', fiche: '1.2.0', eval: '1.5.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -1480,9 +1480,10 @@
   function evIdxEspace(D) { const m = {}; (D.evals || []).forEach(x => m[x[0] + '|' + x[1]] = { res: x[2], date: x[3], nb: x[4] }); return m; }
   function refCycle(D, niv) { const d = niv.slice(3); return (D.ref || []).filter(i => i.niv.indexOf(d) >= 0).sort((a, b) => a.ordre - b.ordre); }
   function syntheseEspace(D, niv) { const m = evIdxEspace(D), st = { A: 0, EVA: 0, NA: 0, NE: 0, total: 0 }; refCycle(D, niv).forEach(it => { st.total++; const e = m[it.id + '|' + niv]; if (e && st[e.res] !== undefined) st[e.res]++; else st.NE++; }); return st; }
-  function memosUniques(D) { const vus = {}, out = []; (D.memos || []).forEach(m => { if (vus[m.id]) { vus[m.id].cycles.push(m.cycle); return; } vus[m.id] = { id: m.id, theme: m.theme, cycles: [m.cycle] }; out.push(vus[m.id]); }); return out; }
-  function memoPour(D, theme) { const m = (D.memos || []).find(x => x.theme === theme); return m ? m.id : ''; }
-  const boutonMemo = id => id ? '<button class="btn lien" data-act="memo" data-id="' + esc(id) + '">📄 Fiche mémo</button>' : '';
+  function memosUniques(D) { const vus = {}, out = []; (D.memos || []).forEach(m => { if (vus[m.id]) { if (vus[m.id].cycles.indexOf(m.cycle) < 0) vus[m.id].cycles.push(m.cycle); return; } vus[m.id] = { id: m.id, nom: m.nom, url: m.url, cycles: [m.cycle] }; out.push(vus[m.id]); }); return out; }
+  function memoPour(D, theme) { const vus = {}; return (D.memos || []).filter(x => x.theme === theme && !vus[x.id] && (vus[x.id] = 1)); }
+  const lienMemo = m => '<a class="btn lien" href="' + esc(m.url) + '" target="_blank" rel="noopener">📄 ' + esc(m.nom) + '</a>';
+  const boutonMemo = l => (l || []).map(lienMemo).join('');
   const boutonIcs = c => '<button class="btn lien" data-act="ics" data-d="' + esc(c.date) + '" data-h="' + esc(c.heure || '19:00') + '" data-du="' + (c.duree || 2) + '" data-t="' + esc(c.theme) + '" data-l="' + esc(c.lieu) + '">📅 Ajouter à mon agenda</button>';
   const dLong = iso => { const d = dObj(iso); return JOURS[d.getDay()] + ' ' + d.getDate() + ' ' + MOIS[d.getMonth()].toLowerCase(); };
 
@@ -1524,10 +1525,12 @@
   }
   let memoQ = '';
   function espaceFiches(D) {
-    const l = memosUniques(D), q = memoQ.trim().toLowerCase(), f = l.filter(m => !q || m.theme.toLowerCase().indexOf(q) >= 0);
+    const l = memosUniques(D), q = memoQ.trim().toLowerCase(), f = l.filter(m => !q || m.nom.toLowerCase().indexOf(q) >= 0);
     if (!l.length) return '<div class="vide">Les fiches mémo arrivent bientôt.</div>';
-    return '<h2 class="titre-vue">Fiches mémo</h2><div class="champ" style="margin-bottom:8px"><input data-memoq="1" value="' + esc(memoQ) + '" placeholder="Chercher un thème…"></div><div id="memoRes">' +
-      ['JSP4', 'JSP3', 'JSP2', 'JSP1'].map(n => { const x = f.filter(m => m.cycles.indexOf(n) >= 0 && Math.max(...m.cycles.map(c => +c.slice(3))) === +n.slice(3)); return x.length ? '<div class="mois">' + n + '</div>' + x.map(m => '<button class="carte memo-c" data-act="memo" data-id="' + esc(m.id) + '"><span>📄</span><span>' + esc(m.theme) + '</span></button>').join('') : ''; }).join('') + '</div>';
+    const rang = m => m.cycles.indexOf('TOUS') >= 0 ? 9 : Math.max(...m.cycles.map(c => +c.slice(3)));
+    const carte = m => '<a class="carte memo-c" href="' + esc(m.url) + '" target="_blank" rel="noopener"><span>📄</span><span>' + esc(m.nom) + '</span></a>';
+    return '<h2 class="titre-vue">Fiches mémo</h2><div class="champ" style="margin-bottom:8px"><input data-memoq="1" value="' + esc(memoQ) + '" placeholder="Chercher une fiche…"></div><div id="memoRes">' +
+      [[9, 'Pour tous'], [4, 'JSP4'], [3, 'JSP3'], [2, 'JSP2'], [1, 'JSP1']].map(([r, t]) => { const x = f.filter(m => rang(m) === r).sort((a, b) => a.nom.localeCompare(b.nom, 'fr', { numeric: true })); return x.length ? '<div class="mois">' + t + '</div>' + x.map(carte).join('') : ''; }).join('') + '</div>';
   }
   function espaceMoi(D) {
     return '<div class="bloc"><h3>' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</h3><p class="petit">Tes résultats viennent du livret tenu par tes encadrants. Une question, une erreur ? Parles-en à ton responsable de niveau.</p>' +
@@ -1567,17 +1570,47 @@
     try { const r = await appel('memo.liste', null, 'eval', 60000); memoListe = r.ok ? r : { erreur: r.erreur }; } catch (e) { memoListe = { erreur: e.message }; }
     rendre();
   }
+  const courtMemo = n => String(n).replace(/^JSP\s*\d?\s*-\s*Fiche m[ée]mo\s*-\s*/i, '').trim();
+  /** Thèmes proposés pour une fiche : mots en commun avec les thèmes du planning (et le cycle s'il est dans le nom). */
+  function suggestionsMemo(f, themes) {
+    const c = (String(f.nom).match(/^JSP\s*(\d)/i) || [])[1], mf = motsCles(courtMemo(f.nom));
+    return themes.filter(t => !c || t.cycle === 'JSP' + c).filter(t => {
+      const mt = motsCles(t.theme); let inter = 0; mt.forEach(w => { if (mf.has(w)) inter++; });
+      const mini = Math.min(mt.size, mf.size); return mini && inter >= 1 && inter / mini >= 0.5;
+    }).map(t => t.cycle + '|' + t.theme);
+  }
   function vueMemos() {
     if (!memoListe) { chargerMemos(); return '<p class="petit">Chargement…</p>'; }
     if (memoListe === 'charge') return '<p class="petit">Lecture du dossier Drive…</p>';
     if (memoListe.erreur) return '<div class="alerte rouge">' + esc(memoListe.erreur) + '</div>';
-    const r = memoListe, faits = r.themes.filter(t => t.memo).length;
-    return '<div class="info">Dépose les PDF dans le dossier Drive <b>« ' + esc(r.nomDossier) + ' »</b> du compte de la section (sous-dossiers acceptés). Nomme chaque fichier avec le <b>code de la fiche</b> (ex. « JSP1 - INC - A1.pdf ») ou avec le <b>thème</b> exact du planning.' +
-      (r.dossier ? '' : '<br><b>⚠️ Ce dossier n\'existe pas encore : crée-le dans Drive.</b>') + '</div>' +
-      '<p class="petit">' + faits + ' thème(s) sur ' + r.themes.length + ' ont une fiche mémo. <button class="btn lien" data-act="memorecharger">Actualiser</button></p>' +
-      ['JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => { const l = r.themes.filter(t => t.cycle === n); return l.length ? '<div class="bloc"><h3>' + n + ' <span class="petit">(' + l.filter(t => t.memo).length + '/' + l.length + ')</span></h3>' +
-        l.map(t => '<div class="prog-l"><div>' + (t.memo ? '✅ ' : '⬜ ') + esc(t.theme) + '<div class="petit">' + esc(t.fiche) + '</div></div>' + (t.memo ? '<button class="btn lien" data-act="memo" data-id="' + esc(t.memo) + '">Ouvrir</button>' : '') + '</div>').join('') + '</div>' : ''; }).join('') +
-      (r.orphelins.length ? '<div class="bloc"><h3>Fichiers non reconnus</h3><p class="petit">Ces PDF ne correspondent à aucun code de fiche ni à aucun thème : renomme-les.</p>' + r.orphelins.map(x => '<div class="petit">• ' + esc(x) + '</div>').join('') + '</div>' : '');
+    const r = memoListe, A = r.assoc || {}, fi = r.fichiers.slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr', { numeric: true }));
+    const aFaire = fi.filter(f => !A[f.id]), faits = fi.filter(f => A[f.id]);
+    const desc = a => a.mode === 'tous' ? '<span class="statut valide">pour tous les JSP</span>' : a.mode === 'masquer' ? '<span class="statut brouillon">cachée aux JSP</span>' : a.themes.map(t => '<span class="badge">' + esc(t.slice(0, 4)) + '</span> ' + esc(t.slice(5))).join(' · ');
+    const ligne = (f, a) => '<div class="prog-l"><div><div>📄 ' + esc(courtMemo(f.nom)) + (f.taille ? ' <span class="petit">(' + Math.round(f.taille / 1e5) / 10 + ' Mo)</span>' : '') + '</div><div class="petit">' +
+      (a ? desc(a) : (suggestionsMemo(f, r.themes).length ? '💡 ' + esc(suggestionsMemo(f, r.themes).map(x => x.replace('|', ' · ')).join(' ; ')) : 'aucune suggestion')) + '</div></div>' +
+      '<button class="btn ' + (a ? 'lien' : 'contour') + '" data-act="memoassoc" data-id="' + esc(f.id) + '">' + (a ? 'Modifier' : 'Associer') + '</button></div>';
+    const couverts = new Set(); faits.forEach(f => { const a = A[f.id]; if (a.mode === 'themes') a.themes.forEach(t => couverts.add(t)); });
+    return '<div class="info">Fiches lues dans le dossier Drive <b>« ' + esc(r.nomDossier) + ' »</b>' + (r.dossier ? '' : ' : <b>⚠️ dossier introuvable</b>') +
+      '. Associe chaque fiche à ses thèmes du planning (ou « pour tous ») : les JSP la voient alors dans leur Espace, avec leurs cours et leurs rattrapages. Une fiche associée passe en « lecteur avec le lien ».</div>' +
+      '<div class="kpis" style="margin:10px 0"><div><b>' + fi.length + '</b><span>fiches</span></div><div><b>' + aFaire.length + '</b><span>à associer</span></div><div><b>' + faits.length + '</b><span>associées</span></div><div><b>' + couverts.size + '</b><span>thèmes couverts</span></div></div>' +
+      '<p class="petit"><button class="btn lien" data-act="memorecharger">Relire le dossier</button> (après avoir ajouté des fiches)</p>' +
+      (aFaire.length ? '<div class="bloc"><h3>À associer (' + aFaire.length + ')</h3>' + aFaire.map(f => ligne(f, null)).join('') + '</div>' : '') +
+      (faits.length ? '<div class="bloc"><h3>Associées (' + faits.length + ')</h3>' + faits.map(f => ligne(f, A[f.id])).join('') + '</div>' : '') +
+      '<details class="bloc"><summary><b>Thèmes du planning sans fiche</b></summary>' + ['JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => { const l = r.themes.filter(t => t.cycle === n && !couverts.has(n + '|' + t.theme)); return l.length ? '<div class="petit" style="margin-top:8px"><b>' + n + '</b> : ' + l.map(t => esc(t.theme)).join(' · ') + '</div>' : ''; }).join('') + '</details>';
+  }
+  function panneauMemo(id) {
+    const r = memoListe, f = r.fichiers.find(x => x.id === id); if (!f) return;
+    const a = (r.assoc || {})[id], mode = a ? a.mode : 'themes', coches = new Set(a ? a.themes : suggestionsMemo(f, r.themes));
+    const parCycle = ['JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => { const l = [...new Set(r.themes.filter(t => t.cycle === n).map(t => t.theme))]; return l.length ? '<div class="mois" style="position:static">' + n + '</div>' +
+      l.map(t => '<label><input type="checkbox" name="mt" value="' + esc(n + '|' + t) + '"' + (coches.has(n + '|' + t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('') : ''; }).join('');
+    ouvrirPanneau('<h2>Associer la fiche</h2><div class="info">📄 <b>' + esc(f.nom) + '</b></div>' +
+      '<div class="seg" style="margin:10px 0">' + [['themes', 'Thèmes du planning'], ['tous', 'Pour tous les JSP'], ['masquer', 'Ne pas montrer']].map(([v, t]) => '<label class="seg-b' + (mode === v ? ' on présent' : '') + '"><input type="radio" name="mmode" value="' + v + '"' + (mode === v ? ' checked' : '') + ' style="display:none"> ' + t + '</label>').join('') + '</div>' +
+      '<input class="lv-q" id="memoFiltre" placeholder="Filtrer les thèmes…" style="width:100%">' + (!a && coches.size ? '<p class="petit">💡 Thèmes pré-cochés d\'après le nom de la fiche : vérifie.</p>' : '') +
+      '<div class="liens-l" id="memoThemes">' + parCycle + '</div>' +
+      '<div class="btns"><button class="btn principal" data-act="memoassocok" data-id="' + esc(id) + '">Enregistrer</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
+    const filtre = document.getElementById('memoFiltre');
+    filtre.addEventListener('input', () => { const q = filtre.value.toLowerCase(); document.querySelectorAll('#memoThemes label').forEach(l => l.style.display = !q || l.textContent.toLowerCase().indexOf(q) >= 0 ? '' : 'none'); });
+    document.querySelectorAll('input[name=mmode]').forEach(x => x.addEventListener('change', () => { document.querySelectorAll('input[name=mmode]').forEach(y => y.parentNode.classList.toggle('on', y.checked)); document.querySelectorAll('input[name=mmode]').forEach(y => y.parentNode.classList.toggle('présent', y.checked)); document.getElementById('memoThemes').style.opacity = x.value === 'themes' ? 1 : .4; }));
   }
 
   /* ---------- Panneaux (détail, formulaire, commentaire) ---------- */
@@ -1942,7 +1975,17 @@
       case 'evue': espaceVue = el.getAttribute('data-v'); if (apercu) { afficherApercu(); break; } rendre(); window.scrollTo(0, 0); break;
       case 'ecycle': espaceCycle = el.getAttribute('data-v'); if (apercu) { afficherApercu(); break; } rendre(); break;
       case 'memo': exporter(S.mode === 'jsp' ? 'espace.memo' : 'memo.ouvrir', { id: el.getAttribute('data-id') }, 'eval', 'Fiche mémo'); break;
+      case 'memovoir': window.open('https://drive.google.com/file/d/' + el.getAttribute('data-id') + '/view', '_blank', 'noopener'); break;
       case 'memorecharger': memoListe = null; rendre(); break;
+      case 'memoassoc': panneauMemo(el.getAttribute('data-id')); break;
+      case 'memoassocok': {
+        const id = el.getAttribute('data-id'), mode = (document.querySelector('input[name=mmode]:checked') || {}).value || 'themes';
+        const th = [...document.querySelectorAll('#memoThemes input[name=mt]:checked')].map(x => x.value);
+        if (mode === 'themes' && !th.length) { toast('Coche au moins un thème, ou choisis « Pour tous les JSP » / « Ne pas montrer ».', true); break; }
+        memoListe.assoc = memoListe.assoc || {}; memoListe.assoc[id] = { mode: mode, themes: mode === 'themes' ? th : [] };
+        fermerPanneau(); rendre();
+        ajouterOp('memo.associer', { id: id, mode: mode, themes: mode === 'themes' ? th : [] }, 'Fiche mémo associée', 'eval'); break;
+      }
       case 'ics': {
         const c = { d: el.getAttribute('data-d'), h: el.getAttribute('data-h'), du: el.getAttribute('data-du'), t: el.getAttribute('data-t'), l: el.getAttribute('data-l') };
         const blob = new Blob([ics(c)], { type: 'text/calendar' }), nom = 'JSP ' + c.d + '.ics';
