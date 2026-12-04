@@ -265,3 +265,13 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .pass-l select.pass-redouble { background: var(--orange-fond); color: var(--orange); }
 .pass-l select.pass-quitte, .pass-l select.pass-spv, .pass-l select.pass-fin { background: var(--bleu-fond); color: var(--bleu); }
 .stat-niv .ligne-haut { display: flex; gap: 8px; align-items: baseline; }
+
+/* ---------- v1.6 ---------- */
+html, body { touch-action: pan-x pan-y; }
+.champs.paire { align-items: end; margin-top: 10px; }
+.bandeau-deleg { background: #EDE9FE; color: #5B21B6; border: 1px solid #C4B5FD; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 15px; }
+.bandeau-deleg span { font-size: 14px; }
+.bandeau-deleg .btn.lien { color: #5B21B6; font-weight: 700; padding: 0 4px; min-height: 0; }
+.pass-d { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 60%; }
+.pass-d select { max-width: 100%; }
+.pass-d .btn.lien { font-size: 13px; padding: 2px 0; min-height: 0; }
