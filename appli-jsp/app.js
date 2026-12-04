@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.7 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.8 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -96,6 +96,11 @@
 
   async function synchroniser() {
     if (!S.code) return;
+    if (S.mode === 'jsp') {
+      try { const r = await appel('espace.sync', null, 'eval'); horsLigne = false; if (r.auth === false) return deconnexionForcee(); if (r.ok) { S.espace = r; S.derniereSync = new Date().toISOString(); derniereErreur = ''; sauver(); } else derniereErreur = r.erreur || ''; }
+      catch (e) { horsLigne = true; }
+      rendreFond(); return;
+    }
     if (S.outbox.length) return traiterFile();
     try {
       const rep = await appel('sync', { appareil: { v: CFG.VERSION || '?', attente: S.outbox.length, ancien: S.outbox.length ? S.outbox[0].cree : '', ua: (navigator.userAgent.match(/(iPhone|iPad|Android[^;)]*|Windows|Mac OS X)/) || [''])[0] } });
@@ -159,7 +164,12 @@
     const ancien = S.code; S.code = propre;
     try {
       const rep = await appel('sync');
+      if (!rep.ok && rep.auth === false && apiOk('eval')) {
+        const rj = await appel('espace.sync', null, 'eval');
+        if (rj.ok) { S.mode = 'jsp'; S.espace = rj; S.data = null; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = ''; espaceVue = 'accueil'; sauver(); rendre(); return null; }
+      }
       if (!rep.ok) { S.code = ancien; return rep.erreur || 'Code refusé.'; }
+      delete S.mode; delete S.espace;
       S.data = rep; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = '';
       vue = S.vue = 'accueil'; sauver(); rendre();
       if (S.outbox.length) traiterFile(); else synchroniser();
@@ -176,7 +186,7 @@
   }
 
   function deconnexionForcee() {
-    S.code = null; S.data = null; sauver(); fermerPanneau(); rendre();
+    S.code = null; S.data = null; delete S.mode; delete S.espace; sauver(); fermerPanneau(); rendre();
     toast('Ton code n\'est plus valide. Demande un nouveau code au responsable pédagogique.' +
       (S.outbox.length ? '\nTes ' + S.outbox.length + ' envoi(s) en attente partiront après reconnexion.' : ''), true);
   }
@@ -259,6 +269,7 @@
 
   function rendre() {
     renduEnAttente = false;
+    if (S.code && S.mode === 'jsp' && S.espace) return rendreEspace();
     if (!S.code || !S.data) return rendreConnexion();
     const d = S.data, dr = d.droits;
     if (!d.delegations) d.delegations = [];
@@ -1042,11 +1053,12 @@
     const peda = E.droitsLivret && E.droitsLivret.report;
     const nApc = (E.apc || []).filter(a => APC_OUVERTS.indexOf(a.statut) >= 0).map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length;
     const puce = (v, lib, n) => '<button class="puce' + (jspVue === v || (v === 'liste' && jspVue === 'fiche') ? ' actif' : '') + '" data-act="jspvue" data-v="' + v + '">' + lib + (n ? ' <span class="compte">' + n + '</span>' : '') + '</button>';
-    const tete = '<div class="filtres">' + puce('liste', 'JSP') + puce('apc', 'APC', nApc) + (peda ? puce('report', 'À reporter GestJSP', (E.report || []).length) + puce('stats', 'Statistiques') + puce('programme', 'Programme') + puce('passage', 'Fin de saison') : '') + '</div>';
+    const tete = '<div class="filtres">' + puce('liste', 'JSP') + puce('apc', 'APC', nApc) + (peda ? puce('report', 'À reporter GestJSP', (E.report || []).length) + puce('stats', 'Statistiques') + puce('programme', 'Programme') + puce('memos', 'Fiches mémo') + puce('passage', 'Fin de saison') : '') + '</div>';
     if (jspVue === 'apc') return tete + vueApc();
     if (jspVue === 'stats' && peda) return tete + vueStats();
     if (jspVue === 'passage' && peda) return tete + vuePassage();
     if (jspVue === 'programme' && peda) return tete + vueProgramme();
+    if (jspVue === 'memos' && peda) return tete + vueMemos();
     if (jspVue === 'report' && peda) return tete + vueReport();
     if (jspVue === 'fiche' && jspSel) return tete + vueFicheJsp(jspSel);
     jspVue = 'liste';
@@ -1110,7 +1122,7 @@
       (su.icp.length ? '<div class="bloc"><h3>Tests ICP</h3><div class="lv-wrap"><table class="tab-suivi"><tr><th>Date</th>' + ICP.map(k => '<th>' + k[1] + '</th>').join('') + '</tr>' +
         su.icp.slice().reverse().map(x => '<tr><td>' + dFr(x.date) + '</td>' + ICP.map(k => '<td>' + (x[k[0]] === '' ? '—' : k[2] === 'm:s' ? mmss(x[k[0]]) : x[k[0]]) + '</td>').join('') + '</tr>').join('') + '</table></div></div>' : '') +
       (su.rem.length ? '<div class="bloc"><h3>Remarques récentes</h3>' + su.rem.map(x => '<div class="deleg"><div><b>' + dFr(x.date) + '</b> · ' + esc(x.txt) + '<div class="petit">' + esc(x.enc) + '</div></div></div>').join('') + '</div>' : '') +
-      blocEntretiens(j) + blocPause(j) +
+      blocEntretiens(j) + blocEspaceJsp(j) + blocPause(j) +
       (E.droitsLivret && E.droitsLivret.report && !/^jsp retir/i.test(j.nom) ? '<div class="bloc"><h3>Départ de la section</h3>' + (j.statut === 'Actif' ?
         '<p class="petit">« Retirer » : le JSP n\'apparaît plus dans les séances, son nom reste visible en gris et tout son historique est gardé.</p><div class="btns"><button class="btn contour" data-act="jspretirer" data-jid="' + esc(jid) + '">Retirer de la section</button></div>' :
         '<div class="btns"><button class="btn contour" data-act="jspreintegrer" data-jid="' + esc(jid) + '">Réintégrer en ' + esc(j.niveau) + '</button></div>') +
@@ -1275,7 +1287,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.4.0', fiche: '1.2.0', eval: '1.3.0' };
+  const VERSIONS_API = { planning: '1.4.0', fiche: '1.2.0', eval: '1.4.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -1438,8 +1450,8 @@
   function blocEntretiens(j) {
     const l = ((S.dataE && S.dataE.entretiens) || []).filter(e => e.jid === j.id), der = l[0];
     const champ = (t, v) => v ? '<div class="ent-c"><b>' + t + '</b><div>' + esc(v).replace(/\n/g, '<br>') + '</div></div>' : '';
-    const fiche = (e, ouvert) => '<details class="ent"' + (ouvert ? ' open' : '') + '><summary><b>' + dFr(e.date) + '</b> · ' + esc(e.par) + '</summary>' + champ('🎯 Objectifs fixés', e.objectifs) + champ('👍 Points forts', e.forts) +
-      champ('📈 Axes de progrès', e.progres) + champ('📝 Notes', e.notes) + '<button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '" data-id="' + esc(e.id) + '">Corriger</button></details>';
+    const fiche = (e, ouvert) => '<details class="ent"' + (ouvert ? ' open' : '') + '><summary><b>' + dFr(e.date) + '</b> · ' + esc(e.par) + '</summary>' + champ('🎯 Objectifs fixés <span class="partage">👁 vu par le JSP</span>', e.objectifs) + champ('👍 Points forts <span class="partage">👁 vu par le JSP</span>', e.forts) +
+      champ('📈 Axes de progrès <span class="partage">👁 vu par le JSP</span>', e.progres) + champ('📝 Notes <span class="prive">🔒 privé</span>', e.notes) + '<button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '" data-id="' + esc(e.id) + '">Corriger</button></details>';
     return '<div class="bloc"><div class="bloc-tete"><h3>Entretiens individuels</h3><button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '">＋ Nouvel entretien</button></div>' +
       (der ? (der.objectifs ? '<div class="info">🎯 <b>Objectifs fixés le ' + dFr(der.date) + '</b><br>' + esc(der.objectifs).replace(/\n/g, '<br>') + '</div>' : '') + l.map((e, i) => fiche(e, false)).join('') : '<p class="petit">Aucun entretien enregistré. La fiche ci-dessus (livret, présences, comportement, ICP) sert de base pour le préparer.</p>') + '</div>';
   }
@@ -1449,7 +1461,9 @@
     ouvrirPanneau('<h2>' + (e ? 'Entretien du ' + dFr(e.date) : 'Nouvel entretien') + '</h2><div class="petit">' + esc(nomJsp(j)) + ' · ' + esc(j.niveau) + '</div>' +
       (prec && prec.objectifs ? '<div class="info" style="margin-top:8px">🎯 Objectifs fixés le ' + dFr(prec.date) + ' :<br>' + esc(prec.objectifs).replace(/\n/g, '<br>') + '</div>' : '') +
       '<form id="fEnt" class="champs" style="margin-top:10px" onsubmit="return false"><div class="champ"><label>Date</label><input type="date" name="date" value="' + esc(e ? e.date : auj()) + '"></div>' +
-      z('forts', 'Points forts', 'Ce qui va bien') + z('progres', 'Axes de progrès', 'Ce qu\'il faut travailler') + z('objectifs', 'Objectifs jusqu\'au prochain entretien', 'Objectifs concrets, vérifiables') + z('notes', 'Notes', 'Ce que le JSP a exprimé, contexte…') +
+      '<p class="petit champ large">👁 = visible par le JSP et sa famille dans l\'Espace JSP · 🔒 = reste privé.</p>' +
+      z('forts', 'Points forts <span class="partage">👁 vu par le JSP</span>', 'Ce qui va bien') + z('progres', 'Axes de progrès <span class="partage">👁 vu par le JSP</span>', 'Ce qu\'il faut travailler') +
+      z('objectifs', 'Objectifs jusqu\'au prochain entretien <span class="partage">👁 vu par le JSP</span>', 'Objectifs concrets, vérifiables') + z('notes', 'Notes <span class="prive">🔒 privé</span>', 'Ce que le JSP a exprimé, contexte…') +
       '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="entretienok" data-jid="' + esc(jid) + '" data-id="' + esc(id || '') + '">Enregistrer</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>');
   }
   function blocPause(j) {
@@ -1460,13 +1474,125 @@
       '<p class="petit">Blessure, longue absence… Le JSP reste dans la section et dans les Sheets, mais n\'apparaît plus dans les présences, le livret du soir, les statistiques et les alertes, jusqu\'à la date choisie.</p><div class="btns"><button class="btn contour" data-act="pause" data-jid="' + esc(j.id) + '">⏸ Mettre de côté</button></div>') + '</div>';
   }
 
+  /* ================= v1.8 : ESPACE JSP (lecture seule, pour le JSP et sa famille) ================= */
+  let espaceVue = 'accueil', espaceCycle = null, apercu = null;
+  const ED = () => apercu || S.espace;
+  function evIdxEspace(D) { const m = {}; (D.evals || []).forEach(x => m[x[0] + '|' + x[1]] = { res: x[2], date: x[3], nb: x[4] }); return m; }
+  function refCycle(D, niv) { const d = niv.slice(3); return (D.ref || []).filter(i => i.niv.indexOf(d) >= 0).sort((a, b) => a.ordre - b.ordre); }
+  function syntheseEspace(D, niv) { const m = evIdxEspace(D), st = { A: 0, EVA: 0, NA: 0, NE: 0, total: 0 }; refCycle(D, niv).forEach(it => { st.total++; const e = m[it.id + '|' + niv]; if (e && st[e.res] !== undefined) st[e.res]++; else st.NE++; }); return st; }
+  function memosUniques(D) { const vus = {}, out = []; (D.memos || []).forEach(m => { if (vus[m.id]) { vus[m.id].cycles.push(m.cycle); return; } vus[m.id] = { id: m.id, theme: m.theme, cycles: [m.cycle] }; out.push(vus[m.id]); }); return out; }
+  function memoPour(D, theme) { const m = (D.memos || []).find(x => x.theme === theme); return m ? m.id : ''; }
+  const boutonMemo = id => id ? '<button class="btn lien" data-act="memo" data-id="' + esc(id) + '">📄 Fiche mémo</button>' : '';
+  const boutonIcs = c => '<button class="btn lien" data-act="ics" data-d="' + esc(c.date) + '" data-h="' + esc(c.heure || '19:00') + '" data-du="' + (c.duree || 2) + '" data-t="' + esc(c.theme) + '" data-l="' + esc(c.lieu) + '">📅 Ajouter à mon agenda</button>';
+  const dLong = iso => { const d = dObj(iso); return JOURS[d.getDay()] + ' ' + d.getDate() + ' ' + MOIS[d.getMonth()].toLowerCase(); };
+
+  function espaceAccueil(D) {
+    const e = (D.entretiens || [])[0], c = (D.prochains || [])[0], st = syntheseEspace(D, D.jsp.niveau);
+    return '<h2 class="titre-vue">Bonjour ' + esc(D.jsp.prenom) + ' 👋</h2>' +
+      (D.pause ? '<div class="alerte">⏸ Tu es en pause pour le moment' + (D.pause.jusqua ? ' (jusqu\'au ' + dFr(D.pause.jusqua) + ')' : '') + '. Prends soin de toi !</div>' : '') +
+      '<div class="bloc"><h3>🎯 Mes objectifs</h3>' + (e ? '<div class="petit">Fixés lors de mon entretien du ' + dFr(e.date) + '</div>' +
+        (e.objectifs ? '<div class="obj">' + esc(e.objectifs).replace(/\n/g, '<br>') + '</div>' : '') +
+        (e.forts ? '<div class="ent-c"><b>👍 Mes points forts</b><div>' + esc(e.forts).replace(/\n/g, '<br>') + '</div></div>' : '') +
+        (e.progres ? '<div class="ent-c"><b>📈 Ce que je travaille</b><div>' + esc(e.progres).replace(/\n/g, '<br>') + '</div></div>' : '') :
+        '<p class="petit">Tes objectifs apparaîtront ici après ton prochain entretien avec ton responsable.</p>') + '</div>' +
+      (c ? '<div class="bloc"><h3>📅 Mon prochain cours</h3><div class="cours-j"><b>' + esc(dLong(c.date)) + (c.heure ? ' · ' + esc(c.heure) : '') + '</b><div>' + esc(c.theme) + '</div><div class="petit">' + esc(c.lieu) + '</div>' +
+        '<div class="btns-l">' + boutonIcs(c) + boutonMemo(memoPour(D, c.theme)) + '</div></div></div>' : '') +
+      ((D.rattrapages || []).length ? '<div class="bloc"><h3>🔁 À rattraper</h3><p class="petit">Tu as manqué ces cours : lis la fiche mémo et parles-en à ton encadrant.</p>' +
+        D.rattrapages.map(r => '<div class="ligne-j"><div><b>' + dFr(r.date) + '</b> · ' + esc(r.lib) + '</div><div class="btns-l">' + (r.themes || []).map(t => boutonMemo(memoPour(D, t))).join('') + '</div></div>').join('') + '</div>' : '') +
+      ((D.apc || []).length ? '<div class="bloc"><h3>🧩 Mes ateliers de reprise (APC)</h3><p class="petit">Un petit atelier pour reprendre une notion qui n\'est pas encore acquise.</p>' +
+        D.apc.map(a => '<div class="ligne-j"><div>' + esc(a.lib) + '</div><div class="petit">' + (a.prevu ? 'Prévu le ' + dFr(a.prevu) : 'Date à venir') + '</div></div>').join('') + '</div>' : '') +
+      '<div class="bloc"><h3>📘 Mon livret ' + esc(D.jsp.niveau) + '</h3>' + barreSynthese(st) + '<div class="btns"><button class="btn contour" data-act="evue" data-v="livret">Voir mon livret</button></div></div>';
+  }
+  function espaceLivret(D) {
+    const m = evIdxEspace(D), cycles = ['JSP1', 'JSP2', 'JSP3', 'JSP4'].filter(n => n <= D.jsp.niveau);
+    const cyc = cycles.indexOf(espaceCycle) >= 0 ? espaceCycle : D.jsp.niveau, lignes = refCycle(D, cyc);
+    const grp = k => lignes.filter(it => { const e = m[it.id + '|' + cyc]; return k === 'NE' ? !e : e && e.res === k; });
+    const liste = (l, vide) => l.length ? l.map(it => { const e = m[it.id + '|' + cyc]; return '<div class="lj"><div class="lj-lib">' + esc(it.lib) + '<div class="petit">' + esc(it.partie) + '</div></div><div class="lj-res">' + resBadge(e && e.res) + (e ? '<div class="petit">' + dFr(e.date) + '</div>' : '') + '</div></div>'; }).join('') : '<p class="petit">' + vide + '</p>';
+    const ICPs = (D.icp || []).slice().reverse();
+    return (cycles.length > 1 ? '<div class="filtres">' + cycles.map(n => '<button class="puce' + (n === cyc ? ' actif' : '') + '" data-act="ecycle" data-v="' + n + '">' + n + '</button>').join('') + '</div>' : '') +
+      '<div class="bloc"><h3>Mon livret ' + cyc + '</h3>' + barreSynthese(syntheseEspace(D, cyc)) + '<p class="petit">A = acquis · EVA = en voie d\'acquisition · NA = pas encore acquis.</p></div>' +
+      '<div class="bloc"><h3 class="txt-orange">📈 À retravailler</h3>' + liste(grp('NA').concat(grp('EVA')), grp('NE').length === lignes.length ? 'Pas encore d\'évaluation sur ce cycle.' : 'Rien à retravailler pour l\'instant, bravo !') + '</div>' +
+      '<div class="bloc"><h3 class="txt-vert">✅ Ce que je maîtrise</h3>' + liste(grp('A'), 'Pas encore de connaissance acquise sur ce cycle.') + '</div>' +
+      '<details class="bloc"><summary><b>⬜ Pas encore évalué (' + grp('NE').length + ')</b></summary>' + liste(grp('NE'), '') + '</details>' +
+      (ICPs.length ? '<div class="bloc"><h3>🏃 Mes tests sportifs (ICP)</h3><div class="lv-wrap"><table class="tab-suivi"><tr><th>Date</th>' + ICP.map(k => '<th>' + k[1] + '</th>').join('') + '</tr>' +
+        ICPs.map(x => '<tr><td>' + dFr(x.date) + '</td>' + ICP.map(k => '<td>' + (x[k[0]] === '' ? '—' : k[2] === 'm:s' ? mmss(x[k[0]]) : x[k[0]]) + '</td>').join('') + '</tr>').join('') + '</table></div><p class="petit">Compare-toi seulement à toi-même : chaque progrès compte.</p></div>' : '');
+  }
+  function espaceCours(D) {
+    const l = D.prochains || [];
+    return '<h2 class="titre-vue">Mes prochains cours (' + esc(D.jsp.niveau) + ')</h2>' + (l.length ? l.map(c => '<div class="bloc cours-j"><b>' + esc(dLong(c.date)) + (c.heure ? ' · ' + esc(c.heure) : '') + '</b><div>' + esc(c.theme) + '</div><div class="petit">' + esc(c.lieu) +
+      (c.duree ? ' · ' + duree(c.duree) : '') + '</div><div class="btns-l">' + boutonIcs(c) + boutonMemo(memoPour(D, c.theme)) + '</div></div>').join('') : '<div class="vide">Aucun cours validé à venir pour l\'instant.</div>');
+  }
+  let memoQ = '';
+  function espaceFiches(D) {
+    const l = memosUniques(D), q = memoQ.trim().toLowerCase(), f = l.filter(m => !q || m.theme.toLowerCase().indexOf(q) >= 0);
+    if (!l.length) return '<div class="vide">Les fiches mémo arrivent bientôt.</div>';
+    return '<h2 class="titre-vue">Fiches mémo</h2><div class="champ" style="margin-bottom:8px"><input data-memoq="1" value="' + esc(memoQ) + '" placeholder="Chercher un thème…"></div><div id="memoRes">' +
+      ['JSP4', 'JSP3', 'JSP2', 'JSP1'].map(n => { const x = f.filter(m => m.cycles.indexOf(n) >= 0 && Math.max(...m.cycles.map(c => +c.slice(3))) === +n.slice(3)); return x.length ? '<div class="mois">' + n + '</div>' + x.map(m => '<button class="carte memo-c" data-act="memo" data-id="' + esc(m.id) + '"><span>📄</span><span>' + esc(m.theme) + '</span></button>').join('') : ''; }).join('') + '</div>';
+  }
+  function espaceMoi(D) {
+    return '<div class="bloc"><h3>' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</h3><p class="petit">Tes résultats viennent du livret tenu par tes encadrants. Une question, une erreur ? Parles-en à ton responsable de niveau.</p>' +
+      '<p class="petit">Ce code est personnel : ne le donne qu\'à ta famille.</p><div class="btns"><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div></div>' +
+      '<p class="petit" style="text-align:center">Gestion section JSP · version ' + esc(CFG.VERSION || '') + '</p>';
+  }
+  function contenuEspace(D) { return espaceVue === 'livret' ? espaceLivret(D) : espaceVue === 'cours' ? espaceCours(D) : espaceVue === 'fiches' ? espaceFiches(D) : espaceVue === 'moi' ? espaceMoi(D) : espaceAccueil(D); }
+  function rendreEspace() {
+    const D = S.espace, y = window.scrollY;
+    const ong = (v, ic, lib) => '<button class="' + (espaceVue === v ? 'actif' : '') + '" data-act="evue" data-v="' + v + '"><span class="ic">' + ic + '</span><span>' + lib + '</span></button>';
+    app.innerHTML = '<div class="haut" id="haut"><header class="entete"><h1>Espace JSP</h1><div class="sous">' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</div></header><button class="etat" id="etat" data-act="actualiser"></button></div>' +
+      '<main>' + contenuEspace(D) + '</main><nav class="nav">' + ong('accueil', '🏠', 'Accueil') + ong('livret', '📘', 'Livret') + ong('cours', '📅', 'Cours') + ong('fiches', '📄', 'Fiches') + ong('moi', '👤', 'Moi') + '</nav>';
+    window.scrollTo(0, y); majEtat(); majHaut();
+  }
+  function ics(c) {
+    const p = c.d.replace(/-/g, ''), [h, mi] = c.h.split(':').map(Number), fin = new Date(2000, 0, 1, h, mi + Math.round(Number(c.du || 2) * 60));
+    const t = x => String(x).replace(/[\\,;]/g, m => '\\' + m).replace(/\n/g, ' ');
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Section JSP Truchtersheim//Appli//FR', 'BEGIN:VEVENT', 'UID:' + uuid() + '@jsp-truch', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z',
+      'DTSTART:' + p + 'T' + pad(h) + pad(mi) + '00', 'DTEND:' + p + 'T' + pad(fin.getHours()) + pad(fin.getMinutes()) + '00', 'SUMMARY:' + t('JSP – ' + c.t), 'LOCATION:' + t(c.l), 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  }
+
+  /* ----- Côté encadrement : code de l'Espace JSP, aperçu, fiches mémo ----- */
+  function blocEspaceJsp(j) {
+    if (!(S.dataE.droitsLivret && S.dataE.droitsLivret.report) || j.statut !== 'Actif') return '';
+    const c = (S.dataE.codesJsp || {})[j.id];
+    return '<div class="bloc"><div class="bloc-tete"><h3>Espace JSP</h3><button class="btn lien" data-act="apercu" data-jid="' + esc(j.id) + '">👁 Voir comme ' + esc(j.prenom) + '</button></div>' +
+      (c ? '<div class="code-bloc"><div class="petit">Code de ' + esc(j.prenom) + ' (et de sa famille) · ' + (c.actif ? 'actif' : '<b>désactivé</b>') + ' · ' + (c.connexion ? 'dernière visite le ' + esc(c.connexion) : 'jamais connecté') + '</div>' +
+        '<div class="code">' + esc(c.code) + '</div><div class="btns"><button class="btn contour" data-act="jspcodepartager" data-jid="' + esc(j.id) + '">Envoyer</button>' +
+        '<button class="btn contour" data-act="jspcode" data-op="nouveau" data-jid="' + esc(j.id) + '">Nouveau code</button><button class="btn contour" data-act="jspcode" data-op="' + (c.actif ? 'desactiver' : 'activer') + '" data-jid="' + esc(j.id) + '">' + (c.actif ? 'Désactiver' : 'Réactiver') + '</button></div></div>' :
+        '<p class="petit">Le JSP et sa famille voient, en lecture seule : son livret (sans observations), ses objectifs, points forts et axes de progrès d\'entretien (jamais les notes), ses APC, ses cours à rattraper, ses tests ICP, ses prochains cours et les fiches mémo.</p>' +
+        '<div class="btns"><button class="btn principal" data-act="jspcode" data-op="creer" data-jid="' + esc(j.id) + '">Créer un code</button></div>') + '</div>';
+  }
+  let memoListe = null;
+  async function chargerMemos() {
+    if (!navigator.onLine) { toast('Il faut du réseau.', true); return; }
+    memoListe = 'charge'; rendre();
+    try { const r = await appel('memo.liste', null, 'eval', 60000); memoListe = r.ok ? r : { erreur: r.erreur }; } catch (e) { memoListe = { erreur: e.message }; }
+    rendre();
+  }
+  function vueMemos() {
+    if (!memoListe) { chargerMemos(); return '<p class="petit">Chargement…</p>'; }
+    if (memoListe === 'charge') return '<p class="petit">Lecture du dossier Drive…</p>';
+    if (memoListe.erreur) return '<div class="alerte rouge">' + esc(memoListe.erreur) + '</div>';
+    const r = memoListe, faits = r.themes.filter(t => t.memo).length;
+    return '<div class="info">Dépose les PDF dans le dossier Drive <b>« ' + esc(r.nomDossier) + ' »</b> du compte de la section (sous-dossiers acceptés). Nomme chaque fichier avec le <b>code de la fiche</b> (ex. « JSP1 - INC - A1.pdf ») ou avec le <b>thème</b> exact du planning.' +
+      (r.dossier ? '' : '<br><b>⚠️ Ce dossier n\'existe pas encore : crée-le dans Drive.</b>') + '</div>' +
+      '<p class="petit">' + faits + ' thème(s) sur ' + r.themes.length + ' ont une fiche mémo. <button class="btn lien" data-act="memorecharger">Actualiser</button></p>' +
+      ['JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => { const l = r.themes.filter(t => t.cycle === n); return l.length ? '<div class="bloc"><h3>' + n + ' <span class="petit">(' + l.filter(t => t.memo).length + '/' + l.length + ')</span></h3>' +
+        l.map(t => '<div class="prog-l"><div>' + (t.memo ? '✅ ' : '⬜ ') + esc(t.theme) + '<div class="petit">' + esc(t.fiche) + '</div></div>' + (t.memo ? '<button class="btn lien" data-act="memo" data-id="' + esc(t.memo) + '">Ouvrir</button>' : '') + '</div>').join('') + '</div>' : ''; }).join('') +
+      (r.orphelins.length ? '<div class="bloc"><h3>Fichiers non reconnus</h3><p class="petit">Ces PDF ne correspondent à aucun code de fiche ni à aucun thème : renomme-les.</p>' + r.orphelins.map(x => '<div class="petit">• ' + esc(x) + '</div>').join('') + '</div>' : '');
+  }
+
   /* ---------- Panneaux (détail, formulaire, commentaire) ---------- */
   function ouvrirPanneau(html) {
     document.documentElement.classList.add('panneau-ouvert');
     couche.innerHTML = '<div class="voile" data-act="fermervoile"><div class="panneau" role="dialog">' +
       '<button class="fermer" data-act="fermer" aria-label="Fermer">✕</button>' + html + '</div></div>';
   }
-  function fermerPanneau() { couche.innerHTML = ''; document.documentElement.classList.remove('panneau-ouvert'); }
+  function fermerPanneau() { couche.innerHTML = ''; apercu = null; document.documentElement.classList.remove('panneau-ouvert'); }
+  function afficherApercu() {
+    const ong = (v, lib) => '<button class="puce' + (espaceVue === v ? ' actif' : '') + '" data-act="evue" data-v="' + v + '">' + lib + '</button>';
+    const D = apercu; couche.innerHTML = '';
+    ouvrirPanneau('<h2>👁 Ce que voit ' + esc(D.jsp.prenom) + '</h2><div class="filtres">' + ong('accueil', 'Accueil') + ong('livret', 'Livret') + ong('cours', 'Cours') + ong('fiches', 'Fiches') + '</div><div class="apercu-espace">' + contenuEspace(D) + '</div>');
+    apercu = D;
+  }
   function trouverCours(n, cle) { return coursAffiches().find(c => (n && c.n === Number(n)) || (cle && c.cle === cle)); }
 
   function ouvrirDetail(n, cle) {
@@ -1812,6 +1938,38 @@
       case 'statsaison': statSaison = el.getAttribute('data-v'); rendre(); break;
       case 'passagereset': passage = null; rendre(); break;
 
+      /* v1.8 : Espace JSP */
+      case 'evue': espaceVue = el.getAttribute('data-v'); if (apercu) { afficherApercu(); break; } rendre(); window.scrollTo(0, 0); break;
+      case 'ecycle': espaceCycle = el.getAttribute('data-v'); if (apercu) { afficherApercu(); break; } rendre(); break;
+      case 'memo': exporter(S.mode === 'jsp' ? 'espace.memo' : 'memo.ouvrir', { id: el.getAttribute('data-id') }, 'eval', 'Fiche mémo'); break;
+      case 'memorecharger': memoListe = null; rendre(); break;
+      case 'ics': {
+        const c = { d: el.getAttribute('data-d'), h: el.getAttribute('data-h'), du: el.getAttribute('data-du'), t: el.getAttribute('data-t'), l: el.getAttribute('data-l') };
+        const blob = new Blob([ics(c)], { type: 'text/calendar' }), nom = 'JSP ' + c.d + '.ics';
+        try { if (navigator.canShare && navigator.canShare({ files: [new File([blob], nom, { type: 'text/calendar' })] })) { await navigator.share({ files: [new File([blob], nom, { type: 'text/calendar' })] }); break; } } catch (e) { if (e && e.name === 'AbortError') break; }
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nom; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); break;
+      }
+      case 'jspcode': {
+        const jid = el.getAttribute('data-jid'), op = el.getAttribute('data-op'), j = S.dataE.jsp.find(x => x.id === jid);
+        const q = { creer: 'Créer un code Espace JSP pour ' + nomJsp(j) + ' ?', nouveau: 'Remplacer le code de ' + nomJsp(j) + ' ? L\'ancien ne fonctionnera plus.', desactiver: 'Désactiver l\'accès de ' + nomJsp(j) + ' à l\'Espace JSP ?', activer: 'Réactiver l\'accès de ' + nomJsp(j) + ' ?' }[op];
+        if (!confirm(q)) break;
+        ajouterOp('espacejsp.code', { jid: jid, op: op }, 'Espace JSP de ' + nomJsp(j), 'eval'); break;
+      }
+      case 'jspcodepartager': {
+        const j = S.dataE.jsp.find(x => x.id === el.getAttribute('data-jid')), c = (S.dataE.codesJsp || {})[j.id]; if (!c) break;
+        const txt = 'Bonjour, voici le code de ' + j.prenom + ' pour l\'Espace JSP de la section de Truchtersheim : ' + c.code + '\nIl permet de suivre son livret, ses objectifs, ses prochains cours et ses fiches mémo.\nAdresse : ' + location.origin + location.pathname.replace(/index\.html$/, '') +
+          '\nSur téléphone : ouvre l\'adresse puis « Ajouter à l\'écran d\'accueil ». Ce code est personnel.';
+        if (navigator.share) { try { await navigator.share({ title: 'Espace JSP', text: txt }); } catch (e) { } } else copier(txt);
+        break;
+      }
+      case 'apercu': {
+        if (!navigator.onLine) { toast('Il faut du réseau pour l\'aperçu.', true); break; }
+        ouvrirPanneau('<h2>👁 Aperçu de l\'Espace JSP</h2><p class="petit">Chargement…</p>');
+        try { const r = await appel('espacejsp.apercu', { jid: el.getAttribute('data-jid') }, 'eval', 60000); if (!r.ok) { toast(r.erreur, true); fermerPanneau(); break; } apercu = r; espaceVue = 'accueil'; espaceCycle = null; afficherApercu(); }
+        catch (e) { toast(e.message, true); fermerPanneau(); }
+        break;
+      }
+
       /* v1.7 */
       case 'todo': {
         const a2 = el.getAttribute('data-a');
@@ -1990,8 +2148,9 @@
   /** Saisie dans la fiche ou les présences : l'état est mis à jour et gardé sur l'appareil, sans redessiner l'écran. */
   function majChamp(ev) {
     const el = ev.target, d = el.dataset || {}, o = ongletActif();
-    if ((d.matq || d.archq || d.lvq || d.jspq) && ev.type !== 'input') return;
+    if ((d.matq || d.archq || d.lvq || d.jspq || d.memoq) && ev.type !== 'input') return;
     if (d.lvq) { lvQ = el.value; const t = document.getElementById('lvTables'); if (t && o) t.innerHTML = tablesLivret(o); return; }
+    if (d.memoq) { memoQ = el.value; const r = document.getElementById('memoRes'), t = document.createElement('div'); t.innerHTML = espaceFiches(ED()); if (r && t.querySelector('#memoRes')) r.innerHTML = t.querySelector('#memoRes').innerHTML; return; }
     if (d.jspq) { jspQ = el.value; const r = document.getElementById('jspRes'); if (r) r.innerHTML = listeJspSeule(); return; } // la liste ne se redessine qu'en tapant (sinon le bouton touché disparaît sous le doigt)
     if (d.matq) { matFiltre.q = el.value; const r = document.getElementById('matRes'); if (r) r.innerHTML = resultatsMateriel(); return; }
     if (d.archq) { archQ = el.value; const r = document.getElementById('archRes'); if (r && S.dataF) { const q = archQ.trim().toLowerCase(); r.innerHTML = listeArchives(S.dataF.index.filter(x => !q || [x.id, x.date.split('-').reverse().join('/'), x.niveau, x.scrib, x.lieu, x.encadrants, x.sequences.join(' ')].join(' ').toLowerCase().indexOf(q) >= 0)); } return; }

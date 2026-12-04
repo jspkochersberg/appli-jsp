@@ -304,3 +304,15 @@ details.ent { border-top: 1px solid var(--gris-clair); padding: 8px 0; }
 details.ent summary { cursor: pointer; font-size: 14px; }
 .ent-c { margin-top: 6px; font-size: 14px; }
 .ent-c b { font-size: 13px; color: var(--gris); }
+
+/* ---------- v1.8 : Espace JSP ---------- */
+.obj { background: #FEF9C3; border-radius: 10px; padding: 10px 12px; margin: 8px 0; font-size: 16px; font-weight: 600; }
+.cours-j > div { margin-top: 2px; }
+.btns-l { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
+.btns-l .btn.lien { padding: 4px 0; min-height: 0; }
+.ligne-j { border-top: 1px solid var(--gris-clair); padding: 8px 0; font-size: 15px; }
+.memo-c { display: flex; gap: 10px; align-items: center; padding: 12px 14px; text-align: left; font-size: 15px; }
+.partage { font-size: 11px; font-weight: 600; color: var(--bleu); background: var(--bleu-fond); border-radius: 6px; padding: 1px 6px; margin-left: 4px; white-space: nowrap; }
+.prive { font-size: 11px; font-weight: 600; color: var(--gris); background: var(--gris-clair); border-radius: 6px; padding: 1px 6px; margin-left: 4px; white-space: nowrap; }
+.apercu-espace { border: 2px dashed #CBD5E1; border-radius: 12px; padding: 10px; background: var(--gris-clair); }
+details.bloc > summary { cursor: pointer; }
