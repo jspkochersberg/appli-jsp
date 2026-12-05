@@ -334,7 +334,8 @@
       '<div class="ligne-haut"><span class="badge">' + esc(c.tranche) + '</span>' + st + (c.duree == null ? '<span class="statut revoir">durée à corriger</span>' : '') + '</div>' +
       '<div class="titre">' + esc(c.theme) + '</div>' +
       '<div class="meta">' + esc(c.heure || '—') + ' · ' + duree(c.duree) + ' · ' + esc(c.lieu || '—') + '</div>' +
-      '<div class="meta">' + (equipe.length ? equipe.map(p => p === nom ? '<b>' + esc(p) + '</b>' : esc(p)).join(', ') : 'Aucun encadrant désigné') + '</div></div>';
+      '<div class="meta">' + (equipe.length ? equipe.map(p => p === nom ? '<b>' + esc(p) + '</b>' : esc(p)).join(', ') : 'Aucun encadrant désigné') + '</div>' +
+      (c.jspJour ? '<div class="meta">🎖️ JSP du jour : ' + esc(c.jspJour) + '</div>' : '') + '</div>';
     if (avecCase) return '<div class="carte selection"><input type="checkbox" data-act="sel" data-n="' + c.n + '"' + (selection.has(c.n) ? ' checked' : '') +
       ' aria-label="Sélectionner le cours n° ' + c.n + '"><button class="ouvrir" data-act="detail" data-n="' + c.n + '">' + corps + '</button></div>';
     return '<button class="carte" data-act="detail" ' + id + '>' + corps + '</button>';
