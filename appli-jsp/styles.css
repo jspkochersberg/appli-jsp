@@ -354,3 +354,24 @@ details.bloc > summary { cursor: pointer; }
 .quiz-score { font-size: 42px; display: flex; justify-content: center; align-items: center; gap: 12px; margin: 6px 0; }
 .quiz-score b { font-size: 34px; }
 .hab-rep { font-size: 14px; font-weight: 500; }
+
+/* ---------- v1.11 : tuiles de l'onglet JSP, notifications, JSP du jour, présences ---------- */
+.tuiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.tuile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 62px; padding: 8px 6px;
+  border: 1px solid var(--bord); border-radius: 12px; background: var(--blanc); color: var(--encre); font-size: 12.5px; font-weight: 600; line-height: 1.15; text-align: center; }
+.tuile .tuile-ic { font-size: 20px; line-height: 1; }
+.tuile.actif { background: var(--rouge); border-color: var(--rouge); color: #fff; }
+.tuile .compte { position: absolute; top: 4px; right: 6px; }
+.notif-l { display: flex; gap: 6px; align-items: stretch; }
+.notif-l .notif { flex: 1; min-width: 0; }
+.notif-x { flex: none; width: 40px; border: 1px solid var(--bord); border-radius: 10px; background: var(--blanc); color: var(--gris); font-size: 16px; margin-bottom: 8px; }
+.jj { margin-top: 12px; padding: 10px; border: 1px dashed var(--bord); border-radius: 10px; }
+.jj label { font-weight: 700; display: block; margin-bottom: 6px; }
+.jj-l { display: flex; gap: 8px; }
+.jj-l select { flex: 1; min-width: 0; }
+.jj-e { margin-top: 4px; font-size: 14px; }
+.jj-e.moi { color: var(--rouge-fonce); }
+.jj-moi { border-color: var(--rouge); box-shadow: 0 0 0 2px var(--rouge-clair); }
+.pres-l { display: flex; gap: 10px; align-items: center; }
+.pres-l .statut { flex: none; }
+.tuile.actif .compte { background: var(--blanc); color: var(--rouge); }
