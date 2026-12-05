@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.12 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.13 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -29,12 +29,14 @@
   // À l'ouverture : l'accueil « À faire », sauf si une soirée est en cours de saisie sur cet appareil
   let vue = S.vue === 'soiree' && S.soiree && S.soiree.onglets && S.soiree.onglets.some(o => !o.archive) ? 'soiree' : 'accueil', sousVue = 'soiree', enCours = false, horsLigne = !navigator.onLine, derniereErreur = '';
   let renduEnAttente = false, minuterie = null;
+  let apercuU = null;                      // « Voir comme » un autre utilisateur : { id, nom, reel: état réel mis de côté }
+  let charge = 0, tourneOn = false, tourneFin = null; // icône de chargement du bandeau
   const selection = new Set();
   let prep = null;                         // préparation d'une nouvelle soirée (non conservée)
   let matFiltre = { veh: '', q: '' }, archQ = '';
 
   function sauver() {
-    try { localStorage.setItem(STOCK, JSON.stringify(S)); }
+    try { localStorage.setItem(STOCK, JSON.stringify(apercuU ? apercuU.reel : S)); }
     catch (e) { toast('Mémoire de l\'appareil pleine : les données n\'ont pas pu être gardées.', true); }
   }
   function sauverBientot() { clearTimeout(minuterie); minuterie = setTimeout(sauver, 300); }
@@ -44,7 +46,9 @@
   async function appel(action, extra, module, delai) {
     const url = APIS[module || 'planning'];
     if (!apiOk(module || 'planning')) throw new ErreurReseau('Adresse de l\'API « ' + (module || 'planning') + ' » non réglée (config.js).');
+    if (apercuU && !(extra && extra.comme) && !/^(fiche\.lire|espacejsp\.apercu|memo\.liste|sante|export\.[a-z]+)$/.test(action)) throw new Error('👁 Aperçu de ' + apercuU.nom + ' : lecture seule.');
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), delai || 45000);
+    charge++; majTourne();
     try {
       const r = await fetch(url, { method: 'POST', redirect: 'follow', signal: ctl.signal,
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -54,7 +58,20 @@
     } catch (e) {
       if (e instanceof ErreurReseau) throw e;
       throw new ErreurReseau(e && e.name === 'AbortError' ? 'Le serveur ne répond pas.' : 'Pas de réseau.');
-    } finally { clearTimeout(t); }
+    } finally { clearTimeout(t); charge = Math.max(0, charge - 1); majTourne(); }
+  }
+  /** Les deux flèches du bandeau tournent tant qu'un échange avec les Sheets est en cours (+ une demi-seconde pour être vues). */
+  function majTourne() {
+    if (charge > 0 || enCours) { clearTimeout(tourneFin); tourneFin = null; tourneOn = true; }
+    else if (tourneOn && !tourneFin) tourneFin = setTimeout(() => { tourneFin = null; if (!(charge > 0 || enCours)) { tourneOn = false; majTourne(); } }, 500);
+    const el = document.getElementById('tourne'); if (el) el.classList.toggle('actif', tourneOn);
+  }
+  const ICO_TOURNE = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
+  /** Bandeau rouge : titre à gauche, icône de chargement et logo de la section à droite. */
+  function entete(titre, sous) {
+    return '<header class="entete"><div class="ent-t"><h1>' + esc(titre) + '</h1><div class="sous">' + esc(sous) + '</div></div>' +
+      '<button class="tourne' + (tourneOn ? ' actif' : '') + '" id="tourne" data-act="actualiser" aria-label="Actualiser" title="Actualiser">' + ICO_TOURNE + '</button>' +
+      '<img class="ent-logo" src="icons/logo-connexion.png" alt="JSP UT Truchtersheim"></header>';
   }
 
   function ongletParId(id) { return S.soiree && S.soiree.onglets ? S.soiree.onglets.find(o => o.id === id) : null; }
@@ -68,6 +85,7 @@
     }
     if (m === 'eval') {
       if (op.action === 'seance.livret') livretEnvoye(op, rep);
+      if (op.action === 'carnet.lu' && S.dataE && S.dataE.carnet) { const c = new Set(op.donnees.ids); Object.keys(S.dataE.carnet).forEach(k => S.dataE.carnet[k].forEach(e => { if (c.has(e.id)) e.lu = true; })); }
       if (op.action === 'jsp.effacer' && rep.noms && rep.noms.length && apiOk('fiche')) ajouterOp('jsp.effacer', { noms: rep.noms }, 'Effacement d\'un JSP dans les fiches de suivi', 'fiche');
       if (op.action === 'livret.reporter' && S.dataE && S.dataE.report) { const c = new Set(op.donnees.cles); S.dataE.report = S.dataE.report.filter(l => !l.cles.some(k => c.has(k))); }
       if (op.action === 'seance.presences') { const o = ongletParId(meta.onglet), p = o && o.p[meta.niveau]; if (p && p.enAttente === op.cle) { p.enAttente = null; p.envoye = new Date().toISOString(); } }
@@ -79,6 +97,7 @@
     if (rep.cours) S.data.cours = rep.cours;
     if (rep.notifs) { S.data.notifs = rep.notifs; S.notifsSuppr = (S.notifsSuppr || []).filter(id => rep.notifs.some(n => n.id === id)); }
     if (rep.delegations) S.data.delegations = rep.delegations;
+    if (rep.afaireMasque) S.data.afaireMasque = rep.afaireMasque;
     if (typeof rep.agenda === 'boolean') S.data.user.agenda = rep.agenda;
     if (rep.personnes) S.data.personnes = rep.personnes;
     if (rep.user) Object.assign(S.data.user, rep.user);
@@ -99,6 +118,7 @@
 
   async function synchroniser() {
     if (!S.code) return;
+    if (apercuU) return chargerApercuU(apercuU.id, apercuU.nom, true);
     if (S.mode === 'jsp') {
       if (S.outbox.length) return traiterFile();
       try { const r = await appel('espace.sync', null, 'eval'); horsLigne = false; if (r.auth === false) return deconnexionForcee(); if (r.ok) { S.espace = r; S.derniereSync = new Date().toISOString(); derniereErreur = ''; sauver(); } else derniereErreur = r.erreur || ''; }
@@ -121,12 +141,13 @@
       });
       S.derniereSync = new Date().toISOString();
       sauver(); rendreFond();
+      migrerCarnetVu();
     } catch (e) { horsLigne = true; derniereErreur = e.message; majEtat(); }
   }
 
   /** Envoie les opérations en attente, dans l'ordre, une par une. */
   async function traiterFile() {
-    if (enCours || !S.code) return;
+    if (enCours || !S.code || apercuU) return;
     enCours = true; majEtat();
     try {
       while (S.outbox.length) {
@@ -156,10 +177,42 @@
   }
 
   function ajouterOp(action, donnees, libelle, module, meta) {
+    if (apercuU) { toast('👁 Aperçu de ' + apercuU.nom + ' : lecture seule, rien n\'est enregistré.', true); rendre(); return null; }
     const op = { cle: uuid(), action: action, donnees: donnees, libelle: libelle, module: module || 'planning', meta: meta || null, cree: new Date().toISOString() };
     S.outbox.push(op);
     sauver(); rendre(); traiterFile();
     return op.cle;
+  }
+
+  /* ---------- « Voir comme » un autre utilisateur (responsable pédagogique) ----------
+   * Les 4 API renvoient la synchro telle que la reçoit cette personne. Tout reste en lecture seule :
+   * aucune opération n'est mise en file, et l'état réel de l'appareil est mis de côté puis rendu tel quel en quittant. */
+  async function chargerApercuU(id, nom, rafraichir) {
+    const modules = [['fiche', 'dataF'], ['eval', 'dataE'], ['hab', 'dataH']];
+    let rep;
+    try { rep = await appel('sync', { comme: id }); }
+    catch (e) { horsLigne = true; if (!rafraichir) toast(e.message + ' L\'aperçu demande du réseau.', true); majEtat(); return; }
+    horsLigne = false;
+    if (!rep.ok || !rep.apercu) { toast(rep.ok ? 'API planning pas à jour (1.6.0 attendue) : aperçu impossible.' : rep.erreur, true); majEtat(); return; }
+    const roles = rep.user.roles, manque = [], neuf = { data: rep };
+    const r2 = await Promise.all(modules.filter(x => apiOk(x[0]) && (x[0] !== 'hab' || roles.indexOf('HAB') >= 0 || roles.indexOf('PEDA') >= 0))
+      .map(x => appel('sync', { comme: id }, x[0]).then(r => [x, r], () => [x, null])));
+    r2.forEach(([x, r]) => { if (r && r.ok && r.apercu) neuf[x[1]] = r; else manque.push(NOM_MODULE[x[0]]); });
+    if (!apercuU) {
+      const reel = S;
+      S = { code: reel.code, outbox: [], refus: [], filtres: Object.assign({}, reel.filtres), carnetMigre: true, notifsSuppr: [], derniereSync: new Date().toISOString() };
+      apercuU = { id: id, nom: nom, reel: reel };
+      vue = 'accueil'; jspVue = 'liste';
+    }
+    S.data = neuf.data; S.dataF = neuf.dataF; S.dataE = neuf.dataE; S.dataH = neuf.dataH; S.derniereSync = new Date().toISOString();
+    derniereErreur = manque.length ? 'Aperçu sans : ' + manque.join(', ') + ' (API pas à jour ou indisponible)' : '';
+    fermerPanneau(); rendre(); if (!rafraichir) window.scrollTo(0, 0);
+  }
+  function quitterApercuU() {
+    if (!apercuU) return;
+    S = apercuU.reel; apercuU = null; derniereErreur = '';
+    vue = S.vue = 'profil'; jspVue = 'liste'; fermerPanneau(); sauver(); rendre(); window.scrollTo(0, 0);
+    synchroniser();
   }
 
   /* ---------- Connexion ---------- */
@@ -293,7 +346,8 @@
       '</span>' + lib + (n ? '<span class="pastille">' + n + '</span>' : '') + '</button>';
     const y = window.scrollY;
     app.innerHTML =
-      '<div class="haut" id="haut"><header class="entete"><h1>' + esc(d.section || 'Gestion section JSP') + '</h1><div class="sous">' + esc(d.user.nom) + '</div></header>' +
+      '<div class="haut" id="haut">' + entete(d.section || 'Gestion section JSP', d.user.nom) +
+      (apercuU ? '<div class="bandeau-apercu"><span>👁 Vue de <b>' + esc(apercuU.nom) + '</b> · ' + esc(rolesTexte(moi().roles)) + (moi().niveaux.length ? ' ' + esc(moi().niveaux.join(', ')) : '') + ' · lecture seule</span><button class="btn" data-act="apercufin">Quitter</button></div>' : '') +
       '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main class="' + (vue === 'soiree' || vue === 'jsp' ? 'large' : '') + '">' + contenu + '</main>' +
       (vue === 'planning' && dr.proposer ? '<button class="fab" data-act="nouveau">＋ Cours</button>' : '') +
@@ -310,6 +364,7 @@
   window.addEventListener('resize', majHaut);
 
   function majEtat() {
+    majTourne();
     const el = document.getElementById('etat');
     if (!el) return;
     const n = S.outbox.length, maj = S.derniereSync ? quand(S.derniereSync) : 'jamais';
@@ -469,6 +524,7 @@
       '<button class="btn contour" type="button" data-act="usercode" data-id="' + esc(x.id) + '">Nouveau code</button></div>' :
       '<p class="petit">Pas de code : cette personne ne peut pas se connecter à l\'appli.</p><div class="btns"><button class="btn contour" type="button" data-act="usercode" data-id="' + esc(x.id) + '">Créer un code</button></div>') + '</div>';
     return '<h2>' + (x ? esc(x.nom) : 'Nouvel utilisateur') + '</h2>' +
+      (x && !soi ? '<div class="btns"><button class="btn contour" type="button" data-act="voircomme" data-id="' + esc(x.id) + '" data-nom="' + esc(x.nom) + '">👁 Voir l\'appli comme ' + esc(x.nom) + '</button></div>' : '') +
       (x ? '<div class="petit">' + (x.actif ? 'Accès actif' : 'Accès désactivé') + ' · ' + (x.connexion ? 'dernière connexion le ' + esc(x.connexion) : 'jamais connecté(e)') + (x.agenda ? ' · abonné(e) à l\'agenda' : '') + '</div>' : '') +
       code +
       '<form id="fUser" class="champs" style="margin-top:12px" onsubmit="return false">' +
@@ -1461,16 +1517,25 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.5.0', fiche: '1.3.0', eval: '1.7.1', hab: '1.0.0' };
+  const VERSIONS_API = { planning: '1.6.0', fiche: '1.4.0', eval: '1.8.0', hab: '1.1.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
   const pausesDuNiveau = niv => (S.dataE ? S.dataE.jsp : []).filter(j => j.niveau === niv && j.statut === 'Actif' && enPause(j.id));
 
   /** Liste « À faire » : ce qui demande une action, du plus urgent au moins urgent. */
+  /** Empreinte courte d'un texte (clé d'une tâche de l'accueil). */
+  function empreinte(t) { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+  /** Tâches masquées : une tâche revient si son texte change (ex. « 3 APC » devient « 4 APC »). */
+  const masquee = x => { const m = (S.data && S.data.afaireMasque) || {}; return !!(m[x.k] && m[x.k][0] === x.sig); };
+  const aFaireVisibles = () => aFaire().filter(x => !masquee(x));
   function aFaire() {
-    const l = [], a = auj(), peda = aRole('PEDA'), E = S.dataE, d = S.data, add = (niv, ic, txt, act, extra) => l.push(Object.assign({ niv: niv, ic: ic, txt: txt, act: act }, extra || {}));
-    if (peda) [['planning', S.data], ['fiche', S.dataF], ['eval', S.dataE]].forEach(([m, x]) => {
+    const l = [], a = auj(), peda = aRole('PEDA'), E = S.dataE, d = S.data, add = (niv, ic, txt, act, extra) => {
+      const o = Object.assign({ niv: niv, ic: ic, txt: txt, act: act }, extra || {});
+      o.k = 't' + empreinte(ic + '|' + act + '|' + (o.v || o.id || o.n || o.date || '') + '|' + txt.replace(/\d+/g, '#')); o.sig = empreinte(txt);
+      l.push(o);
+    };
+    if (peda) [['planning', S.data], ['fiche', S.dataF], ['eval', S.dataE], ['hab', S.dataH]].forEach(([m, x]) => {
       if (x && x.version && versionInf(x.version, VERSIONS_API[m])) add('rouge', '🛠️', 'API ' + NOM_MODULE[m] + ' en version ' + x.version + ' (attendue ' + VERSIONS_API[m] + ') : colle le dernier fichier Api et publie une nouvelle version.', 'vue', { v: 'profil' });
     });
     if (S.refus.length) add('rouge', '⛔', S.refus.length + ' envoi(s) refusé(s) par le serveur : à regarder dans Profil.', 'vue', { v: 'profil' });
@@ -1518,12 +1583,15 @@
   }
   const RANG = { rouge: 0, violet: 1, orange: 2, info: 3 };
   function vueAccueil() {
-    const l = aFaire().sort((x, y) => RANG[x.niv] - RANG[y.niv]);
-    const items = l.length ? l.map(x => '<button class="todo ' + x.niv + '" data-act="todo" data-a="' + x.act + '"' + (x.v ? ' data-v="' + x.v + '"' : '') + (x.id ? ' data-id="' + esc(x.id) + '"' : '') +
-      (x.n ? ' data-n="' + x.n + '"' : '') + (x.date ? ' data-date="' + x.date + '"' : '') + '><span class="todo-ic">' + x.ic + '</span><span>' + esc(x.txt) + '</span></button>').join('') : '<div class="vide">✅ Rien à faire pour l\'instant.</div>';
-    return '<h2 class="titre-vue">À faire</h2>' + items + '<h2 class="titre-vue" style="margin-top:18px">Notifications</h2>' + vueNotifs();
+    const tout = aFaire(), l = tout.filter(x => !masquee(x)).sort((x, y) => RANG[x.niv] - RANG[y.niv]), nbM = tout.length - l.length;
+    const items = l.length ? l.map(x => '<div class="notif-l"><button class="todo ' + x.niv + '" data-act="todo" data-a="' + x.act + '"' + (x.v ? ' data-v="' + x.v + '"' : '') + (x.id ? ' data-id="' + esc(x.id) + '"' : '') +
+      (x.n ? ' data-n="' + x.n + '"' : '') + (x.date ? ' data-date="' + x.date + '"' : '') + '><span class="todo-ic">' + x.ic + '</span><span>' + esc(x.txt) + '</span></button>' +
+      '<button class="notif-x" data-act="todox" data-k="' + x.k + '" data-sig="' + x.sig + '" aria-label="Masquer cette tâche" title="Masquer cette tâche (elle revient si elle change)">✕</button></div>').join('') : '<div class="vide">✅ Rien à faire pour l\'instant.</div>';
+    return '<h2 class="titre-vue">À faire</h2>' + items +
+      (nbM ? '<div class="btns"><button class="btn lien" data-act="todoreaff">Réafficher ' + (nbM > 1 ? 'les ' + nbM + ' tâches masquées' : 'la tâche masquée') + '</button></div>' : '') +
+      '<h2 class="titre-vue" style="margin-top:18px">Notifications</h2>' + vueNotifs();
   }
-  const nbAFaire = () => aFaire().filter(x => x.niv !== 'info').length;
+  const nbAFaire = () => aFaireVisibles().filter(x => x.niv !== 'info').length;
 
   /* ----- Santé de l'appli (Profil, responsable pédagogique) ----- */
   let sante = null, santeEnCours = false;
@@ -1644,7 +1712,7 @@
   function blocCarnetJsp(j) {
     if (!S.dataE.carnet) return '';
     const l = S.dataE.carnet[j.id];
-    return '<div class="bloc"><h3>✍️ Carnet de bord</h3>' + (l && l.length ? l.slice(0, 6).map((e, i) => '<details class="ent"' + (i ? '' : ' open') + '><summary><b>' + dFr(e.date) + '</b>' + (e.cours ? ' · ' + esc(e.cours) : '') + '</summary>' + zoneTexte('💡 Retenu', e.retenu) + zoneTexte('🧗 Difficile', e.difficile) + '</details>').join('') +
+    return '<div class="bloc"><h3>✍️ Carnet de bord</h3>' + (l && l.length ? l.slice(0, 6).map((e, i) => '<details class="ent"' + (i && carnetLu(e) ? '' : ' open') + '><summary><b>' + dFr(e.date) + '</b>' + (e.cours ? ' · ' + esc(e.cours) : '') + ' ' + btnLu(e) + '</summary>' + zoneTexte('💡 Retenu', e.retenu) + zoneTexte('🧗 Difficile', e.difficile) + btnMarquerLu(e) + '</details>').join('') +
       (l.length > 6 ? '<p class="petit">' + (l.length - 6) + ' note(s) plus ancienne(s) : JSP ▸ Carnets, ou onglet « _AppliCarnet » du Sheet Livret.</p>' : '') : '<p class="petit">Le JSP n\'a encore rien écrit dans son carnet (Espace JSP).</p>') + '</div>';
   }
   const NIVEAUX_Q = ['JSP1', 'JSP2', 'JSP3', 'JSP4'];
@@ -1671,19 +1739,32 @@
     }).join('');
     return err + (h || '<div class="vide">Aucun quiz actif pour l\'instant.</div>') + aide;
   }
-  function nbCarnetsNouveaux() {
-    const C = S.dataE && S.dataE.carnet; if (!C) return 0;
-    const vu = S.carnetVu || '', nivs = niveauxSuivis(); let n = 0;
-    Object.keys(C).forEach(jid => { const j = S.dataE.jsp.find(x => x.id === jid); if (j && nivs.indexOf(j.niveau) >= 0) C[jid].forEach(e => { if (e.ecrit > vu) n++; }); });
-    return n;
+  /** Note de carnet lue par moi : marquée dans le Sheet (Livret 1.8), en attente d'envoi, ou (ancienne API) vue avant la dernière ouverture des carnets. */
+  function carnetLu(e) {
+    if (S.outbox.some(op => op.action === 'carnet.lu' && op.donnees.ids.indexOf(e.id) >= 0)) return true;
+    return typeof e.lu === 'boolean' ? e.lu : e.ecrit <= (S.carnetVu || '');
+  }
+  function notesCarnet() {
+    const C = (S.dataE && S.dataE.carnet) || {}, nivs = niveauxSuivis(), l = [];
+    Object.keys(C).forEach(jid => { const j = S.dataE.jsp.find(x => x.id === jid); if (j && nivs.indexOf(j.niveau) >= 0) C[jid].forEach(e => l.push(Object.assign({ j: j }, e))); });
+    return l.sort((a, b) => b.ecrit.localeCompare(a.ecrit));
+  }
+  const nbCarnetsNouveaux = () => notesCarnet().filter(e => !carnetLu(e)).length;
+  const btnLu = e => carnetLu(e) ? '' : '<span class="statut revoir">nouveau</span>';
+  const btnMarquerLu = e => carnetLu(e) ? '' : '<div class="btns-l"><button class="btn contour petit-b" data-act="carnetlu" data-ids="' + esc(e.id) + '">✓ Marquer comme lu</button></div>';
+  /** Passage à la v1.13 : les notes déjà « vues » avec l'ancien système sont marquées comme lues une fois pour toutes. */
+  function migrerCarnetVu() {
+    if (apercuU || S.carnetMigre || !S.dataE || !S.dataE.carnet || versionInf(S.dataE.version || '0', '1.8.0')) return;
+    S.carnetMigre = true;
+    const ids = notesCarnet().filter(e => e.lu === false && S.carnetVu && e.ecrit <= S.carnetVu).map(e => e.id);
+    if (ids.length) ajouterOp('carnet.lu', { ids: ids }, 'Carnets : notes déjà vues', 'eval'); else sauver();
   }
   function vueCarnets() {
-    const C = S.dataE.carnet || {}, nivs = niveauxSuivis(), vu = S.carnetVuAvant || '', l = [];
-    Object.keys(C).forEach(jid => { const j = S.dataE.jsp.find(x => x.id === jid); if (j && nivs.indexOf(j.niveau) >= 0) C[jid].forEach(e => l.push(Object.assign({ j: j }, e))); });
-    l.sort((a, b) => b.ecrit.localeCompare(a.ecrit));
-    return '<p class="petit">Notes écrites par les JSP dans leur Espace, les plus récentes d\'abord. Lues par toi et les responsables du niveau.</p>' +
-      (l.length ? l.slice(0, 40).map(e => '<div class="bloc"><div class="bloc-tete"><button class="btn lien" data-act="jspfiche" data-id="' + esc(e.j.id) + '">' + esc(nomJsp(e.j)) + ' <span class="badge">' + esc(e.j.niveau) + '</span></button>' + (e.ecrit > vu ? '<span class="statut revoir">nouveau</span>' : '') + '</div>' +
-        '<div class="petit">Cours du ' + dFr(e.date) + (e.cours ? ' · ' + esc(e.cours) : '') + '</div>' + zoneTexte('💡 Retenu', e.retenu) + zoneTexte('🧗 Difficile', e.difficile) + '</div>').join('') : '<div class="vide">Aucune note pour l\'instant.</div>');
+    const l = notesCarnet(), nv = l.filter(e => !carnetLu(e));
+    return '<p class="petit">Notes écrites par les JSP dans leur Espace, les plus récentes d\'abord. Lues par toi et les responsables du niveau. « Marquer comme lu » ne vaut que pour toi ; le JSP voit seulement que sa note a été lue.</p>' +
+      (nv.length > 1 ? '<div class="btns"><button class="btn contour" data-act="carnetlu" data-ids="' + esc(nv.map(e => e.id).join(',')) + '">✓ Tout marquer comme lu (' + nv.length + ')</button></div>' : '') +
+      (l.length ? l.slice(0, 40).map(e => '<div class="bloc"><div class="bloc-tete"><button class="btn lien" data-act="jspfiche" data-id="' + esc(e.j.id) + '">' + esc(nomJsp(e.j)) + ' <span class="badge">' + esc(e.j.niveau) + '</span></button>' + btnLu(e) + '</div>' +
+        '<div class="petit">Cours du ' + dFr(e.date) + (e.cours ? ' · ' + esc(e.cours) : '') + (e.modif ? ' · modifiée par le JSP' : '') + '</div>' + zoneTexte('💡 Retenu', e.retenu) + zoneTexte('🧗 Difficile', e.difficile) + btnMarquerLu(e) + '</div>').join('') : '<div class="vide">Aucune note pour l\'instant.</div>');
   }
 
   /* ----- Entretiens individuels et mise de côté (fiche JSP) ----- */
@@ -1902,7 +1983,7 @@
     const l = D.carnet || [], z = (t, v) => v ? '<div class="ent-c"><b>' + t + '</b><div>' + texteBr(v) + '</div></div>' : '';
     return '<h2 class="titre-vue">Mon carnet de bord</h2><div class="info">✍️ Après un cours, note ce que tu as retenu et ce qui a été difficile. Ton responsable pédagogique et tes responsables de niveau lisent ce carnet : il les aide à t\'accompagner et à préparer tes entretiens.</div>' +
       (lectureSeule() ? '' : '<div class="btns"><button class="btn principal" data-act="cnouveau">＋ Nouvelle note</button></div>') +
-      (l.length ? l.map(e => '<div class="bloc"><div class="bloc-tete"><b>' + esc(dLong(e.date)) + '</b>' + (e.cle ? '<span class="statut envoi">⏳ envoi en attente</span>' : '') + '</div>' + (e.cours ? '<div class="petit">' + esc(e.cours) + '</div>' : '') +
+      (l.length ? l.map(e => '<div class="bloc"><div class="bloc-tete"><b>' + esc(dLong(e.date)) + '</b>' + (e.cle ? '<span class="statut envoi">⏳ envoi en attente</span>' : e.lue ? '<span class="statut valide">✓ Lue par tes encadrants</span>' : '') + '</div>' + (e.cours ? '<div class="petit">' + esc(e.cours) + '</div>' : '') +
         z('💡 Ce que j\'ai retenu', e.retenu) + z('🧗 Ce qui a été difficile', e.difficile) +
         (lectureSeule() || e.cle ? '' : '<div class="btns-l"><button class="btn lien" data-act="cmodif" data-id="' + esc(e.id) + '">Modifier</button><button class="btn lien" data-act="csuppr" data-id="' + esc(e.id) + '">Supprimer</button></div>') + '</div>').join('') :
         '<div class="vide">Ton carnet est vide. Écris ta première note après ton prochain cours !</div>');
@@ -1960,7 +2041,7 @@
   function rendreEspace() {
     const D = S.espace, y = window.scrollY;
     const ong = (v, ic, lib) => '<button class="' + (espaceVue === v ? 'actif' : '') + '" data-act="evue" data-v="' + v + '"><span class="ico">' + ic + '</span>' + lib + '</button>';
-    app.innerHTML = '<div class="haut" id="haut"><header class="entete"><h1>Espace JSP</h1><div class="sous">' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</div></header><button class="etat" id="etat" data-act="actualiser"></button></div>' +
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Espace JSP', D.jsp.prenom + ' · ' + D.jsp.niveau) + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main>' + contenuEspace(D) + '</main><nav class="nav">' + ong('accueil', '🏠', 'Accueil') + ong('livret', '📘', 'Livret') + ong('cours', '📅', 'Cours') + ong('reviser', '🧠', 'Réviser') + ong('carnet', '✍️', 'Carnet') + ong('moi', '👤', 'Moi') + '</nav>';
     window.scrollTo(0, y); majEtat(); majHaut();
   }
@@ -2216,7 +2297,26 @@
       }
       case 'reprendre': { const r = S.refus[Number(el.getAttribute('data-i'))]; if (r) { const c = Object.assign({}, r.op.donnees.cours); if (c.n) Object.assign(c, { statut: (trouverCours(c.n) || {}).statut }); ouvrirFormulaire(c); S.refus.splice(Number(el.getAttribute('data-i')), 1); sauver(); } break; }
       case 'oublierrefus': S.refus.splice(Number(el.getAttribute('data-i')), 1); sauver(); rendre(); break;
-      case 'deconnexion': deconnexion(); break;
+      case 'deconnexion': if (apercuU) { quitterApercuU(); break; } deconnexion(); break;
+      case 'voircomme': {
+        if (!navigator.onLine) { toast('Il faut du réseau pour l\'aperçu.', true); break; }
+        el.disabled = true; el.textContent = '⏳ Chargement de l\'aperçu…';
+        await chargerApercuU(el.getAttribute('data-id'), el.getAttribute('data-nom'));
+        break;
+      }
+      case 'apercufin': quitterApercuU(); break;
+      case 'todox': {
+        const k = el.getAttribute('data-k'), sig = el.getAttribute('data-sig');
+        if (apercuU) { toast('👁 Aperçu : lecture seule.', true); break; }
+        S.data.afaireMasque = Object.assign({}, S.data.afaireMasque || {}, { [k]: [sig, auj()] });
+        ajouterOp('afaire.masquer', { masquer: { [k]: sig } }, 'Tâche masquée (accueil)'); break;
+      }
+      case 'todoreaff': if (apercuU) { toast('👁 Aperçu : lecture seule.', true); break; } S.data.afaireMasque = {}; ajouterOp('afaire.masquer', { reafficher: true }, 'Tâches de l\'accueil réaffichées'); break;
+      case 'carnetlu': {
+        const ids = el.getAttribute('data-ids').split(',').filter(String);
+        if (apercuU) { toast('👁 Aperçu : lecture seule.', true); break; }
+        ajouterOp('carnet.lu', { ids: ids }, ids.length > 1 ? ids.length + ' notes de carnet lues' : 'Note de carnet lue', 'eval'); break;
+      }
 
       /* Mon e-mail */
       case 'monmail': {
