@@ -1,11 +1,11 @@
-/* Gestion section JSP — v1.11.1 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.12 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
 (function () {
   'use strict';
   const CFG = window.APPLI_CONFIG || {};
-  const APIS = { planning: CFG.API_PLANNING, fiche: CFG.API_FICHE, eval: CFG.API_EVAL };
+  const APIS = { planning: CFG.API_PLANNING, fiche: CFG.API_FICHE, eval: CFG.API_EVAL, hab: CFG.API_HAB };
   const STOCK = 'appliJSP.v1';
   const ST = { VAL: 'Validé', ATT: 'En attente de validation', REV: 'À revoir', BROU: 'Brouillon' };
   const JOURS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
@@ -61,6 +61,7 @@
 
   function appliquer(rep, op) {
     const m = op ? op.module || 'planning' : 'planning', meta = (op && op.meta) || {};
+    if (m === 'hab') { if (rep.data) S.dataH = Object.assign({ version: S.dataH ? S.dataH.version : '' }, rep.data); return; }
     if (m === 'fiche') {
       if (op.action === 'fiche.archiver' && rep.id) { const o = ongletParId(meta.onglet); if (o) { o.archive = { id: rep.id, quand: new Date().toISOString() }; o.archiveEnAttente = null; } }
       return;
@@ -111,12 +112,12 @@
       if (rep.auth === false) return deconnexionForcee();
       if (!rep.ok) { derniereErreur = rep.erreur || 'Erreur du serveur.'; majEtat(); return; }
       S.data = rep; derniereErreur = '';
-      const autres = await Promise.all([['fiche', 'dataF'], ['eval', 'dataE']].filter(x => apiOk(x[0]))
+      const autres = await Promise.all([['fiche', 'dataF'], ['eval', 'dataE'], ['hab', 'dataH']].filter(x => apiOk(x[0]) && (x[0] !== 'hab' || aRole('HAB') || aRole('PEDA')))
         .map(x => appel('sync', null, x[0]).then(r => [x, r], () => [x, null])));
       autres.forEach(([x, r]) => {
         if (r && r.ok) S[x[1]] = r;
         else if (r && r.auth === false) { } // code tout juste créé ou changé : ces modules le reconnaissent sous une minute
-        else if (r) derniereErreur = 'Module ' + (x[0] === 'fiche' ? 'fiche de suivi' : 'évaluation') + ' : ' + r.erreur;
+        else if (r) derniereErreur = 'Module ' + (x[0] === 'fiche' ? 'fiche de suivi' : x[0] === 'hab' ? 'habillement' : 'évaluation') + ' : ' + r.erreur;
       });
       S.derniereSync = new Date().toISOString();
       sauver(); rendreFond();
@@ -135,7 +136,7 @@
         catch (e) { horsLigne = true; derniereErreur = e.message; op.essais = (op.essais || 0) + 1; sauver(); break; }
         horsLigne = false;
         if (rep.auth === false && S.mode === 'jsp') { enCours = false; deconnexionForcee(); return; }
-        if (rep.auth === false && (op.module || 'planning') !== 'planning') { derniereErreur = 'Code pas encore reconnu par le module ' + (op.module === 'fiche' ? 'fiche' : 'présences') + ', nouvel essai dans un instant'; break; }
+        if (rep.auth === false && (op.module || 'planning') !== 'planning') { derniereErreur = 'Code pas encore reconnu par le module ' + (op.module === 'fiche' ? 'fiche' : op.module === 'hab' ? 'habillement' : 'présences') + ', nouvel essai dans un instant'; break; }
         if (rep.auth === false) { enCours = false; deconnexionForcee(); return; }
         if (!rep.ok && /occupé/i.test(rep.erreur || '')) { derniereErreur = rep.erreur; break; }
         S.outbox.shift();
@@ -392,7 +393,7 @@
     if (n.type === 'a-revoir') return nums.length > 0 && nums.every(k => statutDe(k) !== ST.REV);
     if (n.type === 'delegation') { const m = String(n.texte).match(/(\d{2})\/(\d{2})\/(\d{4})/); return !!m && m[3] + '-' + m[2] + '-' + m[1] < auj(); }
     if (n.type === 'apc') { const m = String(n.texte).match(/(APC-[\w-]+)/), l = m && S.dataE && S.dataE.apc ? S.dataE.apc.filter(a => a.id === m[1]) : null; return !!(l && l.length && l.every(a => APC_OUVERTS.indexOf(a.statut) < 0)); }
-    if (n.type === 'habillement') { const L = S.dataE && S.dataE.echanges && S.dataE.echanges.liste, x = L && L.find(e => e.n === String(n.n)); return !!(x && x.archive); }
+    if (n.type === 'habillement') { const L = habOk() ? S.dataH.echanges : S.dataE && S.dataE.echanges && S.dataE.echanges.liste, x = L && L.find(e => e.n === String(n.n)); return !!(x && x.archive); }
     return false;
   }
   const notifsVisibles = () => (S.data.notifs || []).filter(n => !(S.notifsSuppr || []).includes(n.id) && !notifTraitee(n));
@@ -440,7 +441,7 @@
       '<div class="bloc"><h3>Synchronisation</h3><p class="petit">Dernière mise à jour : ' + (S.derniereSync ? esc(quand(S.derniereSync)) : 'jamais') + '</p>' + file +
       '<div class="btns"><button class="btn contour" data-act="actualiser">Actualiser</button><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div></div>' +
       '<p class="petit" style="text-align:center">Gestion section JSP · version ' + esc(CFG.VERSION || '') + ' · API planning ' + esc(d.version || '') +
-      (S.dataF ? ' · fiche ' + esc(S.dataF.version) : '') + (S.dataE ? ' · évaluation ' + esc(S.dataE.version) : '') + '</p>';
+      (S.dataF ? ' · fiche ' + esc(S.dataF.version) : '') + (S.dataE ? ' · évaluation ' + esc(S.dataE.version) : '') + (S.dataH ? ' · habillement ' + esc(S.dataH.version) : '') + '</p>';
   }
 
   /* ---------- Utilisateurs (Profil, responsable pédagogique seulement) ---------- */
@@ -1086,22 +1087,22 @@
   }
 
   /** Onglet JSP pour ceux qui ne suivent aucun niveau : responsable planning (programme), responsable habillement (échanges). */
-  const ongletJspSansNiveau = () => !!(S.dataE && (S.dataE.progEval || S.dataE.echanges));
+  const ongletJspSansNiveau = () => !!(S.dataE && (S.dataE.progEval || S.dataE.echanges)) || habOk();
   function vueJsp() {
     const E = S.dataE;
-    if (!E || !E.ref && !E.echanges) return '<div class="alerte">Données du livret indisponibles : connecte-toi une fois avec du réseau.</div>';
-    const peda = E.droitsLivret && E.droitsLivret.report, suit = niveauxSuivis().length > 0;
-    const nApc = (E.apc || []).filter(a => APC_OUVERTS.indexOf(a.statut) >= 0).map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length;
-    const nEch = E.echanges ? (E.echanges.liste || []).filter(x => !x.archive).length : 0;
+    if ((!E || !E.ref && !E.echanges) && !habOk()) return '<div class="alerte">Données du livret indisponibles : connecte-toi une fois avec du réseau.</div>';
+    const Ez = E || {}, peda = Ez.droitsLivret && Ez.droitsLivret.report, suit = niveauxSuivis().length > 0;
+    const nApc = (Ez.apc || []).filter(a => APC_OUVERTS.indexOf(a.statut) >= 0).map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length;
+    const nEch = habOk() ? S.dataH.echanges.filter(x => !x.archive).length : Ez.echanges ? (Ez.echanges.liste || []).filter(x => !x.archive).length : 0;
     // Toutes les vues en tuiles (plus de bande à faire glisser)
     const T = [];
     if (suit) T.push(['liste', '🎓', 'JSP'], ['apc', '🧩', 'APC', nApc]);
-    if (E.carnet) T.push(['carnets', '✍️', 'Carnets', nbCarnetsNouveaux()]);
-    if (E.quiz) T.push(['quiz', '🧠', 'Quiz', peda ? E.quiz.erreurs.length : 0]);
-    if (peda) T.push(['report', '📤', 'À reporter GestJSP', (E.report || []).length]);
-    if (peda || (suit && E.stats)) T.push(['stats', '📊', 'Statistiques']);
-    if (E.progEval && E.ref) T.push(['programme', '🗺️', 'Programme']);
-    if (E.echanges) T.push(['habillement', '🧥', 'Habillement', nEch]);
+    if (Ez.carnet) T.push(['carnets', '✍️', 'Carnets', nbCarnetsNouveaux()]);
+    if (Ez.quiz) T.push(['quiz', '🧠', 'Quiz', peda ? Ez.quiz.erreurs.length : 0]);
+    if (peda) T.push(['report', '📤', 'À reporter GestJSP', (Ez.report || []).length]);
+    if (peda || (suit && Ez.stats)) T.push(['stats', '📊', 'Statistiques']);
+    if (Ez.progEval && Ez.ref) T.push(['programme', '🗺️', 'Programme']);
+    if (Ez.echanges || habOk()) T.push(['habillement', '🧥', 'Habillement', nEch]);
     if (peda) T.push(['memos', '📄', 'Fiches mémo'], ['passage', '🏁', 'Fin de saison']);
     const ok = v => T.some(t => t[0] === v) || (v === 'fiche' && suit);
     if (!ok(jspVue)) jspVue = T.length ? T[0][0] : 'liste';
@@ -1120,9 +1121,106 @@
     jspVue = 'liste';
     return tete + vueListeJsp();
   }
+  /* ----- v1.12 : gestion de l'habillement (API du Sheet habillement : responsable habillement et responsable pédagogique) ----- */
+  let habVue = 'demandes', habQ = '', habNiv = 'Tous';
+  const habOk = () => !!(S.dataH && S.dataH.jsps);
+  const sansRef = l => String(l || '').replace(/^ART-\d+ · /, '');
+  function vueHab() {
+    const H = S.dataH, enCours = H.echanges.filter(x => !x.archive), incompl = Object.keys(H.dotation).filter(k => H.dotation[k].manque.length).length;
+    const alertes = H.stock.filter(s => /Rupture|commander|Déficit/i.test(s.reco)).length;
+    const p = (v, lib, n) => '<button class="puce' + (habVue === v ? ' actif' : '') + '" data-act="habvue" data-v="' + v + '">' + lib + (n ? ' <span class="compte">' + n + '</span>' : '') + '</button>';
+    const attente = S.outbox.filter(o => o.module === 'hab').length;
+    return '<div class="filtres">' + p('demandes', 'Demandes', enCours.length) + p('jsp', 'JSP et dotations', incompl) + p('stock', 'Stock', alertes) + '</div>' +
+      (attente ? '<div class="alerte">⏳ ' + attente + ' opération(s) d\'habillement en attente d\'envoi.</div>' : '') +
+      (habVue === 'jsp' ? habListeJsp() : habVue === 'stock' ? habStock() : habDemandes()) +
+      '<p class="petit">Le Sheet « ' + esc(H.classeur) + ' » reste la référence : inventaire, nouvelles références, comptages et paramètres s\'y font. <a href="' + esc(H.url) + '" target="_blank" rel="noopener">Ouvrir le Sheet</a></p>';
+  }
+  function habDemandes() {
+    const H = S.dataH, enCours = H.echanges.filter(x => !x.archive), arch = H.echanges.filter(x => x.archive), l = echArch ? arch : enCours;
+    const carte = x => '<div class="bloc"><div class="bloc-tete"><b>' + esc(x.jsp) + '</b><span class="statut ' + STATUT_HAB(x.statut) + '">' + esc(x.statut || '—') + '</span></div>' +
+      '<div><b>' + esc(x.cat) + '</b>' + (x.actuelle || x.souhaitee ? ' · ' + esc(x.actuelle || '?') + ' → ' + esc(x.souhaitee || '?') : '') + (x.motif ? ' · ' + esc(x.motif) : '') + '</div>' +
+      (x.precisions ? '<div class="petit">' + esc(x.precisions) + '</div>' : '') +
+      '<div class="petit">' + esc(x.n) + ' · demandé le ' + dFr(x.date) + (x.traitePar ? ' · ' + esc(x.traitePar) : '') + (x.traite ? ' · traité le ' + dFr(x.traite) : '') + (x.aff ? ' · ' + esc(x.aff) : '') + '</div>' +
+      (x.reponse ? '<div class="obj hab-rep">💬 ' + esc(x.reponse) + '</div>' : '') +
+      (x.archive || x.cle ? (x.cle ? '<div class="petit">⏳ envoi en attente</div>' : '') : '<div class="btns-l"><button class="btn lien" data-act="habremettre" data-j="' + esc(x.jspId) + '" data-cat="' + esc(x.cat) + '" data-ech="' + esc(x.n) + '">Remettre un article</button>' +
+        '<button class="btn lien" data-act="habtraiter" data-n="' + esc(x.n) + '">Statut et réponse</button></div>') + '</div>';
+    return '<div class="filtres"><button class="puce' + (echArch ? '' : ' actif') + '" data-act="echarch" data-v="0">En cours (' + enCours.length + ')</button><button class="puce' + (echArch ? ' actif' : '') + '" data-act="echarch" data-v="1">Archivées (' + arch.length + ')</button></div>' +
+      '<p class="petit">« Remettre un article » enregistre la remise, la reprise de l\'ancien et clôture la demande en une fois. « Statut et réponse » suffit pour un refus ou une simple réponse.' +
+      (H.mailsOk ? ' Une demande clôturée ou refusée prévient la famille par e-mail.' : ' E-mails aux familles coupés (notifications du planning).') + '</p>' +
+      (l.length ? l.map(carte).join('') : '<div class="vide">' + (echArch ? 'Aucune demande archivée.' : 'Aucune demande en cours.') + '</div>');
+  }
+  function habListeJsp() {
+    const H = S.dataH, q = habQ.trim().toLowerCase(), actifs = H.jsps.filter(j => j.statut === 'Actif');
+    const l = actifs.filter(j => (habNiv === 'Tous' || j.niveau === habNiv) && (!q || j.nom.toLowerCase().indexOf(q) >= 0)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+    const nivs = ['Tous'].concat([...new Set(actifs.map(j => j.niveau).filter(Boolean))].sort());
+    const aRecup = H.jsps.filter(j => j.statut !== 'Actif' && H.encours.some(a => a.jspId === j.id));
+    return '<div class="filtres">' + nivs.map(n => '<button class="puce' + (habNiv === n ? ' actif' : '') + '" data-act="habniv" data-v="' + n + '">' + n + '</button>').join('') + '</div>' +
+      '<div class="champ" style="margin-bottom:8px"><input data-habq="1" value="' + esc(habQ) + '" placeholder="Chercher un JSP…"></div><div id="habRes">' +
+      l.map(j => { const d = H.dotation[j.id] || { nb: 0, manque: [] }; return '<button class="carte hab-j" data-act="habjsp" data-j="' + esc(j.id) + '"><div class="corps"><b>' + esc(j.nom) + '</b> <span class="badge">' + esc(j.niveau) + '</span>' +
+        '<div class="petit">' + d.nb + ' article(s) · ' + (d.manque.length ? '<span class="txt-rouge">❌ manque : ' + esc(d.manque.join(', ')) + '</span>' : '<span class="txt-vert">✅ dotation complète</span>') + '</div></div></button>'; }).join('') + '</div>' +
+      (aRecup.length ? '<div class="bloc"><h3>📦 Articles à récupérer (JSP sortis)</h3>' + aRecup.map(j => '<button class="btn lien" data-act="habjsp" data-j="' + esc(j.id) + '">' + esc(j.nom) + ' (' + esc(j.statut) + ') · ' +
+        H.encours.filter(a => a.jspId === j.id).length + ' article(s)</button>').join('<br>') + '</div>' : '');
+  }
+  function habStock() {
+    const H = S.dataH, ordre = s => /Rupture|Déficit/i.test(s.reco) ? 0 : /commander/i.test(s.reco) ? 1 : /Surstock/i.test(s.reco) ? 2 : 3;
+    const l = H.stock.slice().sort((a, b) => ordre(a) - ordre(b) || a.cat.localeCompare(b.cat, 'fr') || a.etiq.localeCompare(b.etiq, 'fr'));
+    if (!l.length) return '<div class="vide">Onglet « Suivi stock » vide.</div>';
+    let h = '', cat = null;
+    l.forEach(s => {
+      const k = ordre(s) < 3 ? 'Alertes' : s.cat;
+      if (k !== cat) { cat = k; h += '<div class="mois">' + esc(k) + '</div>'; }
+      h += '<div class="ligne-j stock-l"><div><b>' + esc(s.etiq) + '</b> · ' + esc([s.cat, s.modele, s.taille, s.couleur].filter(Boolean).join(' · ')) + '</div>' +
+        '<div class="petit">En réserve <b>' + esc(s.dispo) + '</b> / ' + esc(s.total) + ' · affecté ' + esc(s.aff) + (Number(s.aEquiper) ? ' · ' + esc(s.aEquiper) + ' JSP à équiper' : '') + '</div>' +
+        '<div><span class="statut ' + (ordre(s) === 0 ? 'revoir' : ordre(s) === 1 ? 'attente' : ordre(s) === 2 ? 'brouillon' : 'valide') + '">' + esc(s.reco) + (Number(s.qte) ? ' · ' + esc(s.qte) : '') + '</span></div></div>';
+    });
+    return '<p class="petit">Calculé par le Sheet (onglet « Suivi stock ») d\'après les tailles des JSP et le stock en réserve.</p>' + h;
+  }
+  /** Fiche habillement d'un JSP : articles détenus (à reprendre), remise d'un article, demande liée. Reprend les règles du panneau « Affecter » du Sheet. */
+  function panneauHab(jid, pre) {
+    const H = S.dataH, j = H.jsps.find(x => x.id === jid); if (!j) { toast('JSP introuvable : actualise l\'appli.', true); return; }
+    pre = pre || {};
+    const det = H.encours.filter(a => a.jspId === jid), dem = H.echanges.filter(e => e.jspId === jid && !e.archive && !e.cle), d = H.dotation[jid];
+    const motifDef = pre.ech && H.motifs.indexOf('Demande d\'échange') >= 0 ? 'Demande d\'échange' : H.motifs[0];
+    ouvrirPanneau('<h2>🧥 ' + esc(j.nom) + ' <span class="badge">' + esc(j.niveau) + '</span></h2>' + (j.statut !== 'Actif' ? '<div class="alerte">' + esc(j.statut) + ' : articles à récupérer.</div>' : '') +
+      (d && d.manque.length ? '<div class="petit txt-rouge">❌ Manque : ' + esc(d.manque.join(', ')) + '</div>' : '') +
+      '<form id="fHab" onsubmit="return false"><div class="bloc"><h3>Articles détenus</h3>' + (det.length ? '<p class="petit">Coche ceux qui sont rendus et choisis leur état.</p>' + det.map(a => '<div class="hab-ret"><label><input type="checkbox" name="ret" value="' + esc(a.id) + '"> <span><b>' + esc(a.cat) + '</b> · ' + esc(a.detail) + (a.qte > 1 ? ' ×' + a.qte : '') +
+        '<br><span class="petit">' + esc(a.id) + ' · remis le ' + esc(a.date) + '</span></span></label><select name="etat_' + esc(a.id) + '">' + options(H.etatsRetour, H.etatsRetour[0]) + '</select></div>').join('') : '<p class="petit">Aucun article détenu.</p>') + '</div>' +
+      (j.statut === 'Actif' ? '<div class="bloc"><h3>Remettre un article</h3><div class="champs">' +
+        '<div class="champ large"><label>Catégorie</label><select name="cat" data-act-change="hcat">' + options(H.categories, pre.cat || '', '— Toutes —') + '</select></div>' +
+        '<div class="champ large"><label>Article</label><select name="art" id="hArt" data-act-change="hart">' + habOptArt(pre.cat || '') + '</select></div>' +
+        '<div class="champ large" id="hExB" style="display:none"><label>🏷️ N° de l\'exemplaire remis</label><select name="ex" id="hEx"></select></div>' +
+        '<div class="champ large" id="hQB"><label>Quantité</label><input type="number" name="qte" min="1" value="1" inputmode="numeric"></div>' +
+        '<div class="champ large"><label>Motif</label><select name="motif">' + options(H.motifs, motifDef) + '</select></div>' +
+        '<div class="champ large"><label>Demande liée</label><select name="ech">' + options(dem.map(e => ({ v: e.n, t: e.n + ' · ' + e.cat + (e.souhaitee ? ' → ' + e.souhaitee : '') })), pre.ech || '', dem.length ? '— Aucune —' : '— Aucune demande en cours —') + '</select></div>' +
+        '<div class="champ large"><label>Commentaire</label><input name="com" maxlength="500"></div></div></div>' : '') +
+      '<p class="petit">Remis par : ' + esc(moi().nom) + '. Une demande liée est clôturée en même temps' + (H.mailsOk ? ' et la famille prévenue par e-mail' : '') + '.</p>' +
+      '<div class="btns"><button class="btn principal" type="button" data-act="hok" data-j="' + esc(jid) + '">Enregistrer</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></form>');
+    habMajEx();
+  }
+  function habOptArt(cat) {
+    const l = S.dataH.articles.filter(a => !cat || a.cat === cat);
+    return '<option value="">— Aucun (reprise seule) —</option>' + l.map(a => { const ko = !(a.dispo > 0); return '<option value="' + esc(a.label) + '"' + (ko ? ' disabled' : '') + '>' + (ko ? '⛔ ' : '') + esc(sansRef(a.label)) + ' [' + esc(a.etiq) + '] — ' + (ko ? 'rupture' : 'dispo ' + a.dispo) + '</option>'; }).join('');
+  }
+  function habMajEx() {
+    const f = document.getElementById('fHab'); if (!f || !f.elements.art) return;
+    const a = S.dataH.articles.find(x => x.label === f.elements.art.value), u = !!(a && a.unite);
+    document.getElementById('hExB').style.display = u ? '' : 'none'; document.getElementById('hQB').style.display = u ? 'none' : '';
+    if (u) { const ex = S.dataH.exemplaires.filter(e => e.ref === a.ref).map(e => e.code); document.getElementById('hEx').innerHTML = options(ex, '', ex.length ? '— Choisir le n° —' : '— Aucun exemplaire en réserve —'); }
+  }
+  function panneauHabEch(n) {
+    const H = S.dataH, e = H.echanges.find(x => x.n === n); if (!e) return;
+    ouvrirPanneau('<h2>Demande ' + esc(e.n) + '</h2><p><b>' + esc(e.jsp) + '</b> · ' + esc(e.cat) + (e.actuelle || e.souhaitee ? ' · ' + esc(e.actuelle || '?') + ' → ' + esc(e.souhaitee || '?') : '') + ' · ' + esc(e.motif) + '</p>' +
+      (e.precisions ? '<p class="petit">' + esc(e.precisions) + '</p>' : '') +
+      '<form id="fHabE" class="champs" onsubmit="return false"><div class="champ large"><label>Statut</label><select name="statut">' + options(H.statuts, e.statut) + '</select></div>' +
+      '<div class="champ large"><label>Réponse au JSP</label><textarea name="reponse" maxlength="1000" placeholder="Il la lit dans son Espace JSP">' + esc(e.reponse) + '</textarea></div>' +
+      '<p class="petit champ large">' + (H.mailsOk ? '« ' + esc(H.clos.join(' » ou « ')) + ' » archive la demande et prévient la famille par e-mail (avec ta réponse).' : '« ' + esc(H.clos.join(' » ou « ')) + ' » archive la demande (e-mails aux familles coupés).') + '</p>' +
+      '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="hechok" data-n="' + esc(n) + '">Enregistrer</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>');
+  }
+
   /* ----- v1.11 : demandes d'échange de tenue (responsable pédagogique et responsable habillement, lecture seule) ----- */
   let echArch = false;
   function vueEchanges() {
+    if (habOk()) return vueHab();
     const X = S.dataE.echanges || {}, L = X.liste || [];
     if (X.erreur) return '<div class="alerte rouge">Sheet habillement illisible : ' + esc(X.erreur) + '</div>';
     if (X.relie === false) return '<div class="vide">Le Sheet habillement n\'est pas encore relié à l\'appli (EAPI_HAB_ID dans l\'API du livret).</div>';
@@ -1363,8 +1461,8 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.5.0', fiche: '1.3.0', eval: '1.7.0' };
-  const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret' };
+  const VERSIONS_API = { planning: '1.5.0', fiche: '1.3.0', eval: '1.7.1', hab: '1.0.0' };
+  const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
   const pausesDuNiveau = niv => (S.dataE ? S.dataE.jsp : []).filter(j => j.niveau === niv && j.statut === 'Actif' && enPause(j.id));
@@ -1407,7 +1505,8 @@
         if (n) add('info', '🙋', nomJsp(j) + ' (' + j.niveau + ') demande de l\'aide sur ' + n + ' connaissance(s) du livret.', 'jspfiche', { id: j.id });
       });
     }
-    if (E && E.echanges && E.echanges.liste) { const n = E.echanges.liste.filter(x => !x.archive).length; if (n) add(aRole('HAB') ? 'orange' : 'info', '🧥', n + ' demande(s) d\'échange de tenue en cours.', 'jspvue', { v: 'habillement' }); }
+    { const L = habOk() ? S.dataH.echanges : E && E.echanges && E.echanges.liste; const n = L ? L.filter(x => !x.archive).length : 0; if (n) add(aRole('HAB') ? 'orange' : 'info', '🧥', n + ' demande(s) d\'échange de tenue en cours.', 'jspvue', { v: 'habillement' }); }
+    if (habOk() && aRole('HAB')) { const n = S.dataH.stock.filter(s => /Rupture|Déficit/i.test(s.reco)).length; if (n) add('orange', '⛔', n + ' référence(s) d\'habillement en rupture de stock.', 'jspvue', { v: 'habillement' }); }
     { const n = nbCarnetsNouveaux(); if (n) add('info', '✍️', n + ' nouvelle(s) note(s) dans les carnets de bord des JSP.', 'jspvue', { v: 'carnets' }); }
     if (peda && E && E.quiz && E.quiz.erreurs.length) add('orange', '🧠', E.quiz.erreurs.length + ' question(s) de quiz à corriger dans l\'onglet « _AppliQuiz ».', 'jspvue', { v: 'quiz' });
     if (peda && E && E.report && E.report.length) add('info', '📤', E.report.length + ' évaluation(s) à reporter dans GestJSP.', 'jspvue', { v: 'report' });
@@ -1431,7 +1530,7 @@
   async function chargerSante() {
     if (!navigator.onLine) { toast('Il faut du réseau pour vérifier l\'état de l\'appli.', true); return; }
     santeEnCours = true; rendre();
-    const mods = ['planning', 'fiche', 'eval'].filter(m => apiOk(m));
+    const mods = ['planning', 'fiche', 'eval', 'hab'].filter(m => apiOk(m));
     const res = await Promise.all(mods.map(m => appel('sante', null, m, 60000).then(r => [m, r], e => [m, { ok: false, erreur: e.message }])));
     sante = { quand: new Date().toISOString(), mods: {} }; res.forEach(([m, r]) => sante.mods[m] = r);
     santeEnCours = false; rendre();
@@ -1450,7 +1549,7 @@
         (sOk ? '✅' : '⚠️') + ' Dernière sauvegarde : ' + (s == null ? 'jamais' : s === 0 ? 'aujourd\'hui' : 'il y a ' + s + ' jour(s)') + (dOk ? '' : ' · sauvegarde automatique non installée (relance la fonction d\'installation)'),
         (r.echecsJour > 10 ? '⚠️' : '✅') + ' Codes faux aujourd\'hui : ' + r.echecsJour,
         m === 'planning' ? (r.declencheurs.indexOf('appliRappelsLeaders') >= 0 ? '✅ Rappels aux leaders actifs' : '⚠️ Rappels aux leaders non installés (lance majAppliV14)') : '',
-        r.declencheurs.indexOf('surEdition') >= 0 ? '' : '⚠️ Déclencheur « surEdition » du Sheet absent : les vues du Sheet ne s\'actualisent plus (lance la fonction d\'installation de l\'API).',
+        r.declencheurs.indexOf(m === 'hab' ? 'gererEdition' : 'surEdition') >= 0 ? '' : '⚠️ Déclencheur « ' + (m === 'hab' ? 'gererEdition' : 'surEdition') + ' » du Sheet absent : les automatismes du Sheet ne marchent plus (lance la fonction d\'installation de l\'API).',
         m === 'eval' && r.habillement ? (/^relié/.test(r.habillement) ? '✅ Habillement ' : '⚠️ Habillement ') + esc(r.habillement) : '',
         m === 'eval' && r.quizErreurs ? '⚠️ ' + r.quizErreurs + ' question(s) de quiz à corriger (JSP ▸ Quiz)' : '',
         (r.erreurs.length ? '⚠️ ' + r.erreurs.length + ' erreur(s) sur 7 jours' : '✅ Aucune erreur sur 7 jours')
@@ -2103,7 +2202,7 @@
         ajouterOp('notifs.suppr', { ids: ids }, ids.length > 1 ? ids.length + ' notifications effacées' : 'Notification supprimée'); break;
       }
       case 'notif':
-        if (el.getAttribute('data-type') === 'habillement' && S.dataE && S.dataE.echanges) { vue = S.vue = 'jsp'; jspVue = 'habillement'; sauver(); rendre(); window.scrollTo(0, 0); break; }
+        if (el.getAttribute('data-type') === 'habillement' && (habOk() || S.dataE && S.dataE.echanges)) { habVue = 'demandes'; echArch = false; vue = S.vue = 'jsp'; jspVue = 'habillement'; sauver(); rendre(); window.scrollTo(0, 0); break; }
         if (el.getAttribute('data-type') === 'apc' && niveauxSuivis().length) { vue = S.vue = 'jsp'; jspVue = 'apc'; apcTous = false; sauver(); rendre(); window.scrollTo(0, 0); break; }
         if (n && trouverCours(n)) ouvrirDetail(n); break;
       case 'agenda': {
@@ -2428,6 +2527,32 @@
         fermerPanneau(); ajouterOp('cours.jspjour', { n: n, jsp: v }, 'JSP du jour · cours n° ' + n); break;
       }
       case 'aide': ouvrirAide(el.getAttribute('data-k')); break;
+      case 'habvue': habVue = el.getAttribute('data-v'); rendre(); break;
+      case 'habniv': habNiv = el.getAttribute('data-v'); rendre(); break;
+      case 'habjsp': panneauHab(el.getAttribute('data-j')); break;
+      case 'habremettre': panneauHab(el.getAttribute('data-j'), { cat: el.getAttribute('data-cat'), ech: el.getAttribute('data-ech') }); break;
+      case 'habtraiter': panneauHabEch(el.getAttribute('data-n')); break;
+      case 'hok': {
+        const f = document.getElementById('fHab'), v = n => (f.elements[n] ? f.elements[n].value : '').trim(), H = S.dataH, jid = el.getAttribute('data-j'), j = H.jsps.find(x => x.id === jid);
+        const retours = [...f.querySelectorAll('input[name=ret]:checked')].map(c => ({ id: c.value, etat: f.elements['etat_' + c.value].value }));
+        const a = H.articles.find(x => x.label === v('art')), p = { jsp: j.label, art: v('art'), ex: v('ex'), qte: v('qte') || 1, motif: v('motif'), ech: v('ech'), com: v('com'), retours: retours };
+        if (!p.art && !retours.length && !p.ech) { toast('Choisis un article à remettre ou coche un article rendu.', true); break; }
+        if (a && a.unite && !p.ex) { toast('Choisis le n° de l\'exemplaire remis (inscrit sur l\'étiquette).', true); break; }
+        fermerPanneau();
+        // Affichage tout de suite (même sans réseau) ; les données exactes reviennent du Sheet après l'envoi
+        H.encours = H.encours.filter(x => !retours.some(r => r.id === x.id));
+        if (p.ex) H.exemplaires = H.exemplaires.filter(x => x.code !== p.ex);
+        if (a) { H.encours.push({ id: '⏳', jspId: jid, cat: a.cat, detail: sansRef(a.label) + (p.ex ? ' · n° ' + p.ex : ''), qte: Number(p.qte) || 1, date: dFr(auj()) }); if (!a.unite) a.dispo -= Number(p.qte) || 1; }
+        const e = p.ech && H.echanges.find(x => x.n === p.ech); if (e) { e.statut = H.clos[0]; e.archive = true; }
+        ajouterOp('hab.affecter', p, 'Habillement · ' + j.nom + (a ? ' · ' + a.cat : '') + (retours.length ? ' · ' + retours.length + ' rendu(s)' : ''), 'hab'); break;
+      }
+      case 'hechok': {
+        const f = document.getElementById('fHabE'), n = el.getAttribute('data-n'), H = S.dataH, e = H.echanges.find(x => x.n === n);
+        const st = f.elements.statut.value, rp = f.elements.reponse.value.trim();
+        fermerPanneau();
+        if (e) { e.statut = st; e.reponse = rp; e.archive = H.clos.indexOf(st) >= 0; }
+        ajouterOp('hab.echange', { n: n, statut: st, reponse: rp }, 'Demande ' + n + ' : ' + st, 'hab'); break;
+      }
       case 'echarch': echArch = el.getAttribute('data-v') === '1'; rendre(); break;
       case 'lienedit': panneauLiens(el.getAttribute('data-iid')); break;
       case 'lienok': case 'lienauto': {
@@ -2575,6 +2700,8 @@
       case 'passage': passage[el.getAttribute('data-jid')] = el.value; rendre(); break;
       case 'jspretires': jspRetires = el.checked; rendre(); break;
       case 'ccours': document.querySelectorAll('#fCar .c-autre').forEach(x => x.style.display = el.value === 'autre' ? '' : 'none'); break;
+      case 'hcat': { const f = document.getElementById('fHab'); document.getElementById('hArt').innerHTML = habOptArt(el.value); habMajEx(); break; }
+      case 'hart': habMajEx(); break;
       case 'tcat': { const f = document.getElementById('fEch'); if (f && f.elements.actuelle) f.elements.actuelle.value = tailleHab(el.value); break; }
       case 'matveh': matFiltre.veh = el.value; const r = document.getElementById('matRes'); if (r) r.innerHTML = resultatsMateriel(); break;
     }
@@ -2585,6 +2712,7 @@
     const el = ev.target, d = el.dataset || {}, o = ongletActif();
     if ((d.matq || d.archq || d.lvq || d.jspq || d.memoq) && ev.type !== 'input') return;
     if (d.lvq) { lvQ = el.value; const t = document.getElementById('lvTables'); if (t && o) t.innerHTML = tablesLivret(o); return; }
+    if (d.habq) { habQ = el.value; const r = document.getElementById('habRes'), t = document.createElement('div'); t.innerHTML = habListeJsp(); if (r && t.querySelector('#habRes')) r.innerHTML = t.querySelector('#habRes').innerHTML; return; }
     if (d.memoq) { memoQ = el.value; const r = document.getElementById('memoRes'), t = document.createElement('div'); t.innerHTML = espaceFiches(ED()); if (r && t.querySelector('#memoRes')) r.innerHTML = t.querySelector('#memoRes').innerHTML; return; }
     if (d.jspq) { jspQ = el.value; const r = document.getElementById('jspRes'); if (r) r.innerHTML = listeJspSeule(); return; } // la liste ne se redessine qu'en tapant (sinon le bouton touché disparaît sous le doigt)
     if (d.matq) { matFiltre.q = el.value; const r = document.getElementById('matRes'); if (r) r.innerHTML = resultatsMateriel(); return; }
