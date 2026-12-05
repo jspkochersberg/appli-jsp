@@ -375,3 +375,21 @@ details.bloc > summary { cursor: pointer; }
 .pres-l { display: flex; gap: 10px; align-items: center; }
 .pres-l .statut { flex: none; }
 .tuile.actif .compte { background: var(--blanc); color: var(--rouge); }
+
+/* ---------- v1.11.1 : aide intégrée ---------- */
+.aide-b { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.aide-autres { margin-top: 10px; }
+.aide h3 { margin: 16px 0 6px; font-size: 16px; }
+.aide p, .aide li { font-size: 14.5px; line-height: 1.45; }
+.aide ol, .aide ul { padding-left: 20px; }
+.aide table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13.5px; }
+.aide th, .aide td { border: 1px solid var(--bord); padding: 6px 8px; text-align: left; vertical-align: top; }
+.aide th { background: var(--gris-clair); }
+@media (max-width: 640px) {
+  .aide table, .aide tbody, .aide tr, .aide td { display: block; width: 100%; }
+  .aide thead { display: none; }
+  .aide tr { border: 1px solid var(--bord); border-radius: 10px; margin-bottom: 8px; overflow: hidden; }
+  .aide td { border: 0; padding: 4px 10px; }
+  .aide td:first-child { background: var(--gris-clair); font-weight: 700; padding: 7px 10px; }
+  .aide td:not(:first-child)::before { content: attr(data-l); display: block; font-size: 12px; color: var(--gris); font-weight: 600; }
+}

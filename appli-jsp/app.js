@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.11 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.11.1 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -405,6 +405,22 @@
   }
 
   const ROLES_LIB = { PEDA: 'Responsable pédagogique', PLAN: 'Responsable planning', NIV: 'Responsable de niveau', HAB: 'Responsable habillement', ENC: 'Encadrant', RENF: 'Renfort' };
+  /* ----- Aide intégrée (contenu dans aide.js) ----- */
+  const AIDE_TITRES = { intro: 'Les repères de l\'appli', peda: 'Responsable pédagogique', niv: 'Responsable de niveau', hab: 'Responsable habillement', enc: 'Encadrant', jsp: 'Espace JSP' };
+  function blocAide() {
+    if (!window.AIDE_APPLI) return '';
+    const mes = ['intro'].concat(aRole('PEDA') ? ['peda'] : []).concat(aRole('NIV') ? ['niv'] : []).concat(aRole('HAB') ? ['hab'] : []).concat(['enc']);
+    const autres = ['peda', 'niv', 'hab', 'enc', 'jsp'].filter(k => mes.indexOf(k) < 0);
+    const b = k => '<button class="btn contour" data-act="aide" data-k="' + k + '">' + AIDE_TITRES[k] + '</button>';
+    return '<div class="bloc"><h3>❓ Aide</h3><p class="petit">Ce que l\'appli te permet de faire, selon ton rôle.</p><div class="aide-b">' + mes.map(b).join('') + '</div>' +
+      (autres.length ? '<details class="aide-autres"><summary class="petit">L\'aide des autres rôles</summary><div class="aide-b">' + autres.map(b).join('') + '</div></details>' : '') + '</div>';
+  }
+  function ouvrirAide(k) {
+    if (!window.AIDE_APPLI || !AIDE_APPLI[k]) { toast('Aide indisponible : actualise l\'appli.', true); return; }
+    ouvrirPanneau('<h2>❓ ' + AIDE_TITRES[k] + '</h2><div class="aide">' + AIDE_APPLI[k] + '</div><div class="btns"><button class="btn principal" data-act="fermer">Fermer</button></div>');
+    // Sur téléphone, chaque ligne de tableau devient une petite fiche : on garde le titre de chaque colonne
+    document.querySelectorAll('.aide table').forEach(t => { const h = [...t.querySelectorAll('th')].map(x => x.textContent); t.querySelectorAll('tbody tr').forEach(r => [...r.children].forEach((c, i) => c.setAttribute('data-l', h[i] || ''))); });
+  }
   function vueProfil() {
     const d = S.data, u = d.user, roles = ROLES_LIB;
     const file = S.outbox.length ? '<ul class="file">' + S.outbox.map(o => '<li>' + esc(o.libelle) + ' <span class="petit">(' + esc(quand(o.cree)) + ')</span></li>').join('') + '</ul>' : '<p class="petit">Rien en attente : tout est envoyé.</p>';
@@ -412,7 +428,7 @@
       '<div class="alerte rouge"><b>' + esc(r.libelle) + '</b><br>' + esc(r.erreur) + '<br>' +
       (r.op.action === 'cours.enregistrer' ? '<button class="btn lien" data-act="reprendre" data-i="' + i + '">Reprendre la saisie</button> · ' : '') +
       '<button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer</button></div>').join('') + '</div>' : '';
-    return '<div class="bloc"><h3>' + esc(u.nom) + '</h3><div class="petit">' + u.roles.map(r => roles[r]).filter(Boolean).reverse().join(' · ') +
+    return blocAide() + '<div class="bloc"><h3>' + esc(u.nom) + '</h3><div class="petit">' + u.roles.map(r => roles[r]).filter(Boolean).reverse().join(' · ') +
       (u.niveaux.length ? ' (' + u.niveaux.join(', ') + ')' : '') + '</div><div class="petit">' + esc(u.email || 'Pas d\'e-mail enregistré') + '</div>' +
       '<button class="btn lien" data-act="monmail">' + (u.email ? 'Modifier mon e-mail' : 'Ajouter mon e-mail') + '</button></div>' +
       blocSante() + blocUtilisateurs() + blocDelegations() +
@@ -1835,7 +1851,7 @@
   function espaceMoi(D) {
     const att = S.outbox.length && !lectureSeule() ? '<div class="alerte">⏳ ' + S.outbox.length + ' envoi(s) en attente : ils partiront dès qu\'il y aura du réseau.</div>' : '';
     return att + blocTenue(D) + '<div class="bloc"><h3>' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</h3><p class="petit">Tes résultats viennent du livret tenu par tes encadrants. Une question, une erreur ? Parles-en à ton responsable de niveau.</p>' +
-      '<p class="petit">Ce code est personnel : ne le donne qu\'à ta famille.</p>' + (lectureSeule() ? '' : '<div class="btns"><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div>') + '</div>' +
+      '<p class="petit">Ce code est personnel : ne le donne qu\'à ta famille.</p>' + (lectureSeule() ? '' : '<div class="btns"><button class="btn contour" data-act="aide" data-k="jsp">❓ Aide de l\'Espace JSP</button><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div>') + '</div>' +
       '<p class="petit" style="text-align:center">Gestion section JSP · version ' + esc(CFG.VERSION || '') + '</p>';
   }
   function contenuEspace(D) {
@@ -2411,6 +2427,7 @@
         if (c) { if (v) c.jspJour = v; else delete c.jspJour; }
         fermerPanneau(); ajouterOp('cours.jspjour', { n: n, jsp: v }, 'JSP du jour · cours n° ' + n); break;
       }
+      case 'aide': ouvrirAide(el.getAttribute('data-k')); break;
       case 'echarch': echArch = el.getAttribute('data-v') === '1'; rendre(); break;
       case 'lienedit': panneauLiens(el.getAttribute('data-iid')); break;
       case 'lienok': case 'lienauto': {
