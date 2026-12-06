@@ -9,6 +9,7 @@
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Kiosque"
         android:allowBackup="false"
+        android:resizeableActivity="false"
         android:usesCleartextTraffic="false">
 
         <!-- Écran d'accueil de la tablette : se verrouille tout seul quand l'appli est « propriétaire de l'appareil » -->
@@ -16,6 +17,8 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:resizeableActivity="false"
+            android:excludeFromRecents="false"
             android:lockTaskMode="if_whitelisted"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale">
             <intent-filter>
