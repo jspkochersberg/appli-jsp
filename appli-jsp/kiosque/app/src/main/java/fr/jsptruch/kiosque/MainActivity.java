@@ -77,6 +77,8 @@ public class MainActivity extends Activity {
     private int essaisRates = 0;
     private long bloqueJusqua = 0;
     private boolean erreurReseau = false;
+    /** Vrai quand c'est l'appli elle-même qui ouvre un autre écran (lecteur PDF) : pas de relance automatique. */
+    private boolean ouvertureInterne = false;
 
     // ------------------------------------------------------------------ cycle de vie
 
@@ -111,10 +113,34 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        ouvertureInterne = false;
         if (estProprietaire()) {
             if (!enPause) { appliquerVerrouillage(); demarrerVerrou(); }
         }
         majBandeauPause();
+    }
+
+    /**
+     * Filet de sécurité : si l'appli est fermée ou cachée (ex. la croix de la barre de fenêtre HyperOS),
+     * elle se rouvre d'elle-même tant que le kiosque n'est pas en pause.
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (estProprietaire() && !enPause && !ouvertureInterne && !isChangingConfigurations()) {
+            h.postDelayed(() -> {
+                if (enPause || ouvertureInterne) return;
+                Intent i = new Intent(this, MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                try { startActivity(i); } catch (Exception ignore) { }
+            }, 600);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (estProprietaire() && !enPause) demarrerVerrou();
     }
 
     @Override
@@ -382,7 +408,7 @@ public class MainActivity extends Activity {
                 Intent i = new Intent(MainActivity.this, PdfActivity.class);
                 i.putExtra(PdfActivity.EXTRA_CHEMIN, f.getAbsolutePath());
                 i.putExtra(PdfActivity.EXTRA_TITRE, nom);
-                runOnUiThread(() -> startActivity(i));
+                runOnUiThread(() -> { ouvertureInterne = true; startActivity(i); });
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, "PDF illisible : " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
