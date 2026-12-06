@@ -1,6 +1,6 @@
 // Service worker : l'appli s'ouvre même sans réseau.
 // Réseau d'abord (pour recevoir tout de suite les nouvelles versions), copie locale si pas de réseau.
-const CACHE = 'appli-jsp-v1.13.0';
+const CACHE = 'appli-jsp-v1.13.1';
 const FICHIERS = ['./', 'index.html', 'styles.css', 'app.js', 'aide.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/logo-connexion.png'];
 

@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.13 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.13.1 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -274,6 +274,13 @@
   function options(liste, choisi, vide) {
     return (vide !== undefined ? '<option value="">' + esc(vide) + '</option>' : '') +
       liste.map(x => { const v = typeof x === 'object' ? x.v : x, t = typeof x === 'object' ? x.t : x; return '<option value="' + esc(v) + '"' + (String(v) === String(choisi) ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('');
+  }
+  /** Un seul JSP du jour pour toute la soirée, choisi parmi TOUS les JSP actifs (un JSP1 peut l'être pendant les cours des JSP3). */
+  function jspsDuJour(choisi) {
+    const l = ((S.dataE && S.dataE.jsp) || []).filter(j => j.statut === 'Actif' && !enPause(j.id))
+      .sort((a, b) => String(a.niveau).localeCompare(String(b.niveau)) || nomJsp(a).localeCompare(nomJsp(b), 'fr')).map(j => ({ v: nomJsp(j), t: nomJsp(j) + ' · ' + j.niveau }));
+    if (choisi && !l.some(x => x.v === choisi)) l.push({ v: choisi, t: choisi });
+    return l;
   }
   function nomJsp(j) { const n = String(j.nom || '').trim().toLowerCase().replace(/(^|[\s'-])\S/g, x => x.toUpperCase()), p = String(j.prenom || '').trim(); return (n + ' ' + p).trim(); }
 
@@ -829,8 +836,7 @@
     const pers = (S.data.personnes || []).slice().sort((a, b) => (a.renfort - b.renfort) || a.nom.localeCompare(b.nom, 'fr'));
     Object.keys(f.encadrants).forEach(n => { if (!pers.some(p => p.nom === n)) pers.push({ nom: n, renfort: false }); });
     const noms = pers.map(p => p.nom);
-    const jsps = []; lv.forEach(n => jspDuNiveau(n).forEach(j => jsps.push(nomJsp(j))));
-    if (f.jspDuJour && jsps.indexOf(f.jspDuJour) < 0) jsps.push(f.jspDuJour);
+    const jsps = jspsDuJour(f.jspDuJour);
     const auto = effectifAuto(o), eff = f.effectifManuel ? f.effectif : (auto != null ? auto : f.effectif);
     const progr = F.programme.filter(p => lv.indexOf(p.cycle) >= 0).map(p => p.lib);
     return '<div class="fiche">' +
@@ -1517,7 +1523,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.6.0', fiche: '1.4.0', eval: '1.8.0', hab: '1.1.0' };
+  const VERSIONS_API = { planning: '1.6.1', fiche: '1.4.1', eval: '1.8.1', hab: '1.1.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -2154,13 +2160,12 @@
       (c.n && !c.envoi ? '<div class="btns"><button class="btn contour" data-act="pdffiche" data-n="' + c.n + '">📄 Fiche de cours (PDF)</button></div>' : '') + '</div>');
   }
   /** Choix du JSP du jour (responsable pédagogique, planning, responsables du niveau). Ne change pas le statut du cours. */
-  function peutJspJour(c) { return c.n && !c.cle && (aRole('PEDA') || aRole('PLAN') || (aRole('NIV') && cyclesDe(c.tranche).some(n => (moi().niveaux || []).indexOf(n) >= 0))); }
+  function peutJspJour(c) { return c.n && !c.cle && c.date && (aRole('PEDA') || aRole('PLAN') || (aRole('NIV') && (S.data.cours || []).some(x => x.date === c.date && cyclesDe(x.tranche).some(n => (moi().niveaux || []).indexOf(n) >= 0)))); }
   function blocJspJour(c) {
     if (!peutJspJour(c) || !S.dataE || !S.dataE.jsp) return '';
-    const cy = cyclesDe(c.tranche), l = S.dataE.jsp.filter(j => j.statut === 'Actif' && cy.indexOf(j.niveau) >= 0 && !enPause(j.id)).map(nomJsp).sort((a, b) => a.localeCompare(b, 'fr'));
-    if (c.jspJour && l.indexOf(c.jspJour) < 0) l.push(c.jspJour);
-    return '<div class="jj"><label>🎖️ JSP du jour</label><div class="jj-l"><select id="jjSel">' + options(l, c.jspJour || '', '— Pas encore choisi —') + '</select>' +
-      '<button class="btn contour" data-act="jspjour" data-n="' + c.n + '">Enregistrer</button></div><div class="petit">Visible par les JSP du cours dans leur Espace. Repris dans la fiche de suivi du soir.</div></div>';
+    const l = jspsDuJour(c.jspJour), nb = (S.data.cours || []).filter(x => x.date === c.date).length;
+    return '<div class="jj"><label>🎖️ JSP du jour de la soirée du ' + esc(dFr(c.date)) + '</label><div class="jj-l"><select id="jjSel">' + options(l, c.jspJour || '', '— Pas encore choisi —') + '</select>' +
+      '<button class="btn contour" data-act="jspjour" data-n="' + c.n + '">Enregistrer</button></div><div class="petit">Un seul pour toute la soirée, quel que soit son niveau' + (nb > 1 ? ' : il s\'affiche sur les ' + nb + ' cours du ' + esc(dFr(c.date)) : '') + '. Visible par tous les encadrants et par les JSP, repris dans la fiche de suivi.</div></div>';
   }
 
   function ouvrirFormulaire(c) {
@@ -2623,8 +2628,8 @@
       case 'prognv': progNiv = el.getAttribute('data-v'); rendre(); break;
       case 'jspjour': {
         const n = Number(el.getAttribute('data-n')), v = document.getElementById('jjSel').value, c = (S.data.cours || []).find(x => x.n === n);
-        if (c) { if (v) c.jspJour = v; else delete c.jspJour; }
-        fermerPanneau(); ajouterOp('cours.jspjour', { n: n, jsp: v }, 'JSP du jour · cours n° ' + n); break;
+        if (c) (S.data.cours || []).filter(x => x.date === c.date).forEach(x => { if (v) x.jspJour = v; else delete x.jspJour; });
+        fermerPanneau(); ajouterOp('cours.jspjour', { n: n, jsp: v }, 'JSP du jour · soirée du ' + (c ? dFr(c.date) : 'cours n° ' + n)); break;
       }
       case 'aide': ouvrirAide(el.getAttribute('data-k')); break;
       case 'habvue': habVue = el.getAttribute('data-v'); rendre(); break;
