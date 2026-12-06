@@ -1,0 +1,47 @@
+// Appli kiosque de la tablette de la section JSP de Truchtersheim.
+// Construite par GitHub (.github/workflows/kiosque.yml). Le code PIN vient du secret KIOSK_PIN :
+// seule son empreinte (SHA-256) est mise dans l'appli, jamais le code lui-même.
+plugins { id 'com.android.application' }
+
+def pin = System.getenv('KIOSK_PIN') ?: ''
+def empreinte = pin ? java.security.MessageDigest.getInstance('SHA-256')
+        .digest(('jsptruch-kiosque:' + pin.trim()).getBytes('UTF-8')).encodeHex().toString() : ''
+def numero = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace 'fr.jsptruch.kiosque'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'fr.jsptruch.kiosque'
+        minSdk 26
+        targetSdk 34
+        versionCode numero
+        versionName '1.0.' + numero
+        buildConfigField 'String', 'PIN_EMPREINTE', '"' + empreinte + '"'
+        buildConfigField 'String', 'URL_APPLI', '"https://jspkochersberg.github.io/appli-jsp/appli-jsp/"'
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('kiosque.jks')
+            storePassword 'jsptruch-kiosque'
+            keyAlias 'kiosque'
+            keyPassword 'jsptruch-kiosque'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    buildFeatures { buildConfig true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
