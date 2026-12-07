@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.13.1 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.14 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -215,10 +215,20 @@
     synchroniser();
   }
 
+  /** Règle d'un code choisi (le serveur la revérifie, avec l'unicité et le nom). '' = acceptable. */
+  function regleCode(c) {
+    if (!/^[A-Z0-9]+$/.test(c)) return 'Uniquement des lettres sans accent et des chiffres.';
+    if (c.length < 6 || c.length > 20) return 'Le code doit faire entre 6 et 20 caractères.';
+    if (!/[A-Z]/.test(c) || !/[0-9]/.test(c)) return 'Mets au moins une lettre et au moins un chiffre.';
+    if (new Set(c.split('')).size < 4) return 'Code trop simple : utilise au moins 4 caractères différents.';
+    if (['AZERTY', 'QWERTY', 'PASSWORD', 'MOTDEPASSE', 'ABCDEF', '123456', '234567', '345678', '456789', '987654', '654321', '000000', '111111'].some(x => c.indexOf(x) >= 0)) return 'Code trop facile à deviner, choisis-en un autre.';
+    return '';
+  }
+
   /* ---------- Connexion ---------- */
   async function connexion(code) {
     const propre = String(code || '').trim().toUpperCase().replace(/[\s-]/g, '');
-    if (propre.length < 6) return 'Le code fait 8 caractères.';
+    if (propre.length < 6) return 'Le code fait au moins 6 caractères.';
     const ancien = S.code; S.code = propre;
     try {
       const rep = await appel('sync');
@@ -493,7 +503,8 @@
       '<button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer</button></div>').join('') + '</div>' : '';
     return blocAide() + '<div class="bloc"><h3>' + esc(u.nom) + '</h3><div class="petit">' + u.roles.map(r => roles[r]).filter(Boolean).reverse().join(' · ') +
       (u.niveaux.length ? ' (' + u.niveaux.join(', ') + ')' : '') + '</div><div class="petit">' + esc(u.email || 'Pas d\'e-mail enregistré') + '</div>' +
-      '<button class="btn lien" data-act="monmail">' + (u.email ? 'Modifier mon e-mail' : 'Ajouter mon e-mail') + '</button></div>' +
+      '<button class="btn lien" data-act="monmail">' + (u.email ? 'Modifier mon e-mail' : 'Ajouter mon e-mail') + '</button> · ' +
+      '<button class="btn lien" data-act="moncode">🔑 Changer mon code d\'accès</button></div>' +
       blocSante() + blocUtilisateurs() + blocDelegations() +
       '<div class="bloc"><h3>Agenda de la section</h3><p class="petit">Les cours validés de « ' + esc(d.agenda && d.agenda.nom || 'Planning JSP') + ' » dans ton propre agenda, mis à jour automatiquement.</p>' +
       (u.agenda ? '<div class="btns"><a class="btn principal" style="text-align:center;text-decoration:none" href="' + esc(d.agenda.lien) + '" target="_blank" rel="noopener">Ouvrir dans Google Agenda</a>' +
@@ -1523,7 +1534,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.6.1', fiche: '1.4.1', eval: '1.8.1', hab: '1.1.0' };
+  const VERSIONS_API = { planning: '1.7.0', fiche: '1.4.1', eval: '1.8.1', hab: '1.1.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -2332,6 +2343,35 @@
           '<div class="btns"><button class="btn principal" data-act="monmailok">Enregistrer</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
         break;
       }
+      case 'moncode': {
+        if (apercuU) { toast('👁 Aperçu : lecture seule.', true); break; }
+        ouvrirPanneau('<h2>🔑 Mon code d\'accès</h2>' +
+          '<p class="petit">Choisis un code facile à retenir pour toi, difficile à deviner pour les autres : <b>6 à 20 caractères</b>, lettres sans accent et chiffres, ' +
+          'avec au moins <b>une lettre et un chiffre</b>. Majuscules et minuscules sont équivalentes. Évite ton nom, ta date de naissance et les suites (123456, azerty…).</p>' +
+          '<div class="champ large"><label>Nouveau code</label><input type="password" id="codeN1" autocomplete="new-password" autocapitalize="characters" spellcheck="false" maxlength="24"></div>' +
+          '<div class="champ large"><label>Retape le nouveau code</label><input type="password" id="codeN2" autocomplete="new-password" autocapitalize="characters" spellcheck="false" maxlength="24"></div>' +
+          '<label class="petit"><input type="checkbox" data-act-change="codevoir"> Afficher les codes</label>' +
+          '<p id="errCode" class="alerte rouge" style="display:none;margin-top:10px"></p>' +
+          '<p class="petit">Ton ancien code ne fonctionnera plus : sur tes autres appareils, reconnecte-toi avec le nouveau. Code oublié : demande au responsable pédagogique de t\'en redonner un.</p>' +
+          '<div class="btns"><button class="btn principal" data-act="moncodeok">Enregistrer mon nouveau code</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
+        break;
+      }
+      case 'moncodeok': {
+        const e = document.getElementById('errCode'), err = m => { e.textContent = m; e.style.display = 'block'; };
+        const norm = v => String(v || '').trim().toUpperCase().replace(/[\s-]/g, '');
+        const a = norm(document.getElementById('codeN1').value), b = norm(document.getElementById('codeN2').value);
+        if (a !== b) { err('Les deux codes ne sont pas identiques.'); break; }
+        const regle = regleCode(a); if (regle) { err(regle); break; }
+        if (a === S.code) { err('C\'est déjà ton code actuel.'); break; }
+        if (!navigator.onLine) { err('Il faut du réseau pour changer de code.'); break; }
+        el.disabled = true; el.textContent = '⏳ Enregistrement…';
+        try {
+          const r = await appel('code.changer', { nouveau: a, cle: 'code-' + Date.now() });
+          if (!r.ok) { err(r.erreur || 'Code refusé.'); el.disabled = false; el.textContent = 'Enregistrer mon nouveau code'; break; }
+          S.code = a; sauver(); fermerPanneau(); toast(r.message || 'Code changé.');
+        } catch (x) { err(x.message); el.disabled = false; el.textContent = 'Enregistrer mon nouveau code'; }
+        break;
+      }
       case 'monmailok': {
         const v = (document.getElementById('monMail').value || '').trim().toLowerCase(), e = document.getElementById('errMail');
         if (v && !MAIL_RE.test(v)) { e.textContent = 'Cette adresse ne semble pas valide.'; e.style.display = 'block'; break; }
@@ -2795,6 +2835,7 @@
     switch (act) {
       case 'prepdate': { const p = propositions(el.value || auj()); prep = { date: el.value || auj(), n: Math.max(1, Math.min(MAX_ONGLETS, p.niveaux.length)), niveaux: p.niveaux.slice() }; rendre(); break; }
       case 'prepn': prep.n = Number(el.value); rendre(); break;
+      case 'codevoir': ['codeN1', 'codeN2'].forEach(id => { const i = document.getElementById(id); if (i) i.type = el.checked ? 'text' : 'password'; }); break;
       case 'prepniv': prep.niveaux[Number(el.getAttribute('data-i'))] = el.value; break;
       case 'ongletniveau': {
         const vide = !ongletModifie(o);
