@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.15 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.16 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -86,6 +86,7 @@
     if (m === 'eval') {
       if (op.action === 'seance.livret') livretEnvoye(op, rep);
       if (op.action === 'carnet.question' && rep.carnetQuestions && S.dataE) S.dataE.carnetQuestions = rep.carnetQuestions;
+      if (op.action === 'quiz.enregistrer' && rep.quizEdition && S.dataE) S.dataE.quizEdition = rep.quizEdition;
       if (S.espace && op.action === 'espace.quizsuivi' && S.espace.quizSuivi) { const q = S.espace.quizSuivi.find(x => x.id === op.donnees.id); if (q) { q.fait = { score: rep.score, total: rep.total, le: new Date().toISOString(), reponses: op.donnees.reponses }; delete q.envoi; } }
       if (op.action === 'carnet.lu' && S.dataE && S.dataE.carnet) { const c = new Set(op.donnees.ids); Object.keys(S.dataE.carnet).forEach(k => S.dataE.carnet[k].forEach(e => { if (c.has(e.id)) e.lu = true; })); }
       if (op.action === 'jsp.effacer' && rep.noms && rep.noms.length && apiOk('fiche')) ajouterOp('jsp.effacer', { noms: rep.noms }, 'Effacement d\'un JSP dans les fiches de suivi', 'fiche');
@@ -312,42 +313,59 @@
   const moi = () => S.data.user;
   const aRole = r => moi().roles.indexOf(r) >= 0;
   const mesDeleg = () => (S.data.delegations || []).filter(d => d.uid === moi().id);
-  /** v1.15 : fonctions de l'appli ouvertes à cette personne (rôle + exceptions réglées par le responsable pédagogique). */
-  const FONCTIONS = [['presences', 'Présences et suivi des JSP'], ['livret', 'Livret fédéral'], ['fiche', 'Fiche de suivi de cours'], ['stats', 'Statistiques'],
-    ['carnets', 'Carnets de bord des JSP'], ['quizsuivi', 'Quiz de suivi'], ['proposer', 'Proposer des cours'], ['programme', 'Programme'], ['habillement', 'Habillement'], ['memos', 'Fiches mémo']];
-  function foncDefaut(roles, f) {
-    const r = k => roles.indexOf(k) >= 0;
-    if (r('PEDA')) return true;
-    if (['presences', 'livret', 'fiche', 'stats', 'carnets', 'quizsuivi'].indexOf(f) >= 0) return r('NIV');
-    if (f === 'proposer') return r('PLAN');
-    if (f === 'programme') return r('PLAN') || r('NIV');
-    if (f === 'habillement') return r('HAB');
-    return f === 'memos';
+  /** v1.16 : fonctions de l'appli de cette personne : « E » édition, « L » lecture, « N » non, et pour celles qui portent sur des JSP, les niveaux. */
+  const FONCTIONS = [['presences', 'Présences et suivi des JSP'], ['livret', 'Livret fédéral'], ['fiche', 'Fiche de suivi de cours'], ['apc', 'APC (ateliers de reprise)'],
+    ['stats', 'Statistiques'], ['carnets', 'Carnets de bord des JSP'], ['quizsuivi', 'Quiz de suivi'], ['quiz', 'Quiz d\'entraînement'], ['proposer', 'Proposer des cours (planning)'],
+    ['programme', 'Programme'], ['habillement', 'Habillement'], ['memos', 'Fiches mémo']];
+  const FONC_NIV = ['presences', 'livret', 'fiche', 'apc', 'stats', 'carnets', 'quizsuivi', 'quiz'], NIVX = ['JSP1', 'JSP2', 'JSP3', 'JSP4'];
+  const FONC_MODES = { stats: ['L'], programme: ['L'] }; // les autres : édition ou lecture
+  const LIB_MODE = { E: 'édition', L: 'lecture', N: 'non' };
+  function foncDefaut(roles, niveaux, f) {
+    const r = k => roles.indexOf(k) >= 0, nv = (niveaux || []).filter(n => NIVX.indexOf(n) >= 0);
+    if (r('PEDA')) return { m: 'E', niv: NIVX.slice() };
+    if (FONC_NIV.indexOf(f) >= 0) return r('NIV') && nv.length ? { m: 'E', niv: nv } : { m: 'N', niv: [] };
+    if (f === 'proposer') return { m: r('PLAN') ? 'E' : 'N', niv: [] };
+    if (f === 'programme') return { m: r('PLAN') || r('NIV') ? 'L' : 'N', niv: [] };
+    if (f === 'habillement') return { m: r('HAB') ? 'E' : 'N', niv: [] };
+    if (f === 'memos') return { m: 'L', niv: [] };
+    return { m: 'N', niv: [] };
   }
-  function peut(f) {
-    const u = moi(); if (!u) return false;
-    if (aRole('PEDA')) return true;
-    if (u.peut && typeof u.peut[f] === 'boolean') return u.peut[f];
-    const x = (u.fonctions || {})[f]; return typeof x === 'boolean' ? x : foncDefaut(u.roles || [], f);
+  function fonc(f) {
+    const u = moi(); if (!u) return { m: 'N', niv: [] };
+    if (aRole('PEDA')) return { m: 'E', niv: NIVX.slice() };
+    if (u.droitsF && u.droitsF[f]) return u.droitsF[f];
+    const x = (u.fonctions || {})[f]; // ancienne API (1.8) : oui / non
+    if (x === true) return { m: 'E', niv: FONC_NIV.indexOf(f) >= 0 ? (u.niveaux || []) : [] };
+    if (x === false) return { m: 'N', niv: [] };
+    return foncDefaut(u.roles || [], u.niveaux || [], f);
   }
+  /** Voir (lecture ou édition). */
+  function peut(f) { const d = fonc(f); return d.m !== 'N' && (FONC_NIV.indexOf(f) < 0 || d.niv.length > 0); }
+  /** Modifier. */
+  function peutE(f) { const d = fonc(f); return d.m === 'E' && (FONC_NIV.indexOf(f) < 0 || d.niv.length > 0); }
+  const nivL = f => peut(f) ? fonc(f).niv : [], nivE = f => peutE(f) ? fonc(f).niv : [];
   function droitFiche(date, niveau) {
     if (aRole('PEDA')) return true;
     const niv = niveauxDe(niveau);
-    if (peut('fiche') && niv.length && niv.every(n => (moi().niveaux || []).indexOf(n) >= 0)) return true;
+    if (niv.length && niv.every(n => nivE('fiche').indexOf(n) >= 0)) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Fiche') >= 0 && niv.every(n => g.niveaux.indexOf(n) >= 0));
   }
   function droitPres(date, niv) {
     if (aRole('PEDA')) return true;
-    if (peut('presences') && moi().niveaux.indexOf(niv) >= 0) return true;
+    if (nivE('presences').indexOf(niv) >= 0) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Présences') >= 0 && g.niveaux.indexOf(niv) >= 0);
   }
   function droitLivret(date, niv) {
     if (aRole('PEDA')) return true;
-    if (peut('livret') && moi().niveaux.indexOf(niv) >= 0) return true;
+    if (nivE('livret').indexOf(niv) >= 0) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Livret') >= 0 && g.niveaux.indexOf(niv) >= 0);
   }
   const niveauxSuivis = () => (S.dataE && S.dataE.droitsLivret ? S.dataE.droitsLivret.niveaux : []);
-  const droitSoiree = () => (apiOk('fiche') || apiOk('eval')) && (aRole('PEDA') || ((moi().niveaux || []).length && (peut('presences') || peut('livret') || peut('fiche'))) || mesDeleg().length > 0);
+  const lecturePres = (date, niv) => droitPres(date, niv) || nivL('presences').indexOf(niv) >= 0;
+  const lectureLivret = (date, niv) => droitLivret(date, niv) || nivL('livret').indexOf(niv) >= 0;
+  /** La soirée sert à quelque chose : saisir ou voir présences / livret, remplir la fiche, ou consulter les fiches archivées. */
+  const saisieSoiree = () => aRole('PEDA') || nivL('presences').length > 0 || nivL('livret').length > 0 || nivE('fiche').length > 0 || mesDeleg().length > 0;
+  const droitSoiree = () => (apiOk('fiche') || apiOk('eval')) && (saisieSoiree() || peut('fiche'));
 
   /** Cours du serveur + modifications pas encore envoyées (affichées comme « envoi en attente »). */
   function coursAffiches() {
@@ -377,6 +395,7 @@
 
   function rendre() {
     renduEnAttente = false;
+    if (apercu && S.code && S.data && S.mode !== 'jsp') return rendreEspace();
     if (syncApresAuto && vue !== 'soiree' && !enCours && S.code) { syncApresAuto = 0; setTimeout(() => { if (!S.outbox.length) synchroniser(); }, 0); }
     if (S.code && S.mode === 'jsp' && S.espace) return rendreEspace();
     if (!S.code || !S.data) return rendreConnexion();
@@ -463,7 +482,7 @@
   function vuePlanning() {
     const d = S.data, f = S.filtres, nom = moi().nom, today = auj();
     let cours = coursAffiches();
-    if (!d.droits.proposer) cours = cours.filter(c => c.statut === ST.VAL);
+    if (!d.droits.proposer && !d.droits.voirTout) cours = cours.filter(c => c.statut === ST.VAL);
     if (f.niveau !== 'Tous') cours = cours.filter(c => cyclesDe(c.tranche).indexOf(f.niveau) >= 0);
     if (f.mes) cours = cours.filter(c => [c.leader, c.enc2, c.enc3].indexOf(nom) >= 0);
     if (f.periode === 'avenir') cours = cours.filter(c => c.date >= today);
@@ -588,12 +607,7 @@
       '</div><div class="petit">Sans rôle coché : encadrant. Les rôles se cumulent.</div></div>' +
       '<div class="champ large"><label>Responsable des niveaux</label><div class="cases">' + ['JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => '<label><input type="checkbox" name="niv" value="' + n + '"' +
         (nv.indexOf(n) >= 0 ? ' checked' : '') + '> ' + n + '</label>').join('') + '</div><div class="petit">Pour un responsable de niveau : il saisit les présences de ces niveaux.</div></div>' +
-      (x && !soi && (x.roles || []).indexOf('PEDA') < 0 ? '<div class="champ large"><label>Fonctions de l\'appli</label><div class="fonc-l">' + FONCTIONS.map(([k, lib]) => {
-        const v = (x.fonctions || {})[k], def = foncDefaut(x.roles || [], k);
-        return '<div class="fonc"><span>' + esc(lib) + '</span><select name="fonc-' + k + '">' +
-          options([{ v: '', t: 'Selon le rôle (' + (def ? 'oui' : 'non') + ')' }, { v: 'oui', t: '✅ Oui' }, { v: 'non', t: '🚫 Non' }], v === true ? 'oui' : v === false ? 'non' : '') + '</select></div>';
-      }).join('') + '</div><div class="petit">« Selon le rôle » suit les rôles cochés ci-dessus. « Oui » ou « Non » force la fonction pour cette personne seulement. ' +
-        'Présences, livret, fiche de suivi, statistiques, carnets et quiz de suivi portent sur les niveaux cochés ci-dessus.</div></div>' : '') +
+      (x && !soi && (x.roles || []).indexOf('PEDA') < 0 ? blocFonctions(x) : '') +
       (x ? '<div class="champ large"><div class="cases"><label><input type="checkbox" name="mails"' + (x.mails ? ' checked' : '') + '> Reçoit les e-mails de l\'appli</label>' +
         '<label><input type="checkbox" name="actif"' + (x.actif ? ' checked' : '') + (soi ? ' disabled' : '') + '> Accès actif</label></div>' +
         (soi ? '<div class="petit">Tu ne peux ni désactiver ton propre accès ni retirer ton rôle de responsable pédagogique.</div>' : '<div class="petit">Désactiver bloque la connexion sans rien effacer ; la personne peut être réactivée plus tard.</div>') + '</div>'
@@ -601,6 +615,20 @@
       '<p id="errUser" class="alerte rouge champ large" style="display:none;margin:0"></p>' +
       '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="userenreg" data-id="' + (x ? esc(x.id) : '') + '">' + (x ? 'Enregistrer' : 'Ajouter') + '</button>' +
       '<button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>';
+  }
+  /** v1.16 : fonctions de l'appli d'un encadrant : pour chacune « selon le rôle », édition, lecture ou non, et ses niveaux. */
+  function blocFonctions(x) {
+    const ex = x.fonctions || {};
+    const lire = k => { const v = ex[k]; return v === true ? { m: 'E', niv: null } : v === false ? { m: 'N', niv: null } : v && v.m ? v : null; };
+    const defTxt = d => LIB_MODE[d.m] + (d.m !== 'N' && d.niv.length ? ' ' + d.niv.join(', ') : '');
+    return '<div class="champ large"><label>Fonctions de l\'appli</label><div class="fonc-l">' + FONCTIONS.map(([k, lib]) => {
+      const v = lire(k), def = foncDefaut(x.roles || [], x.niveaux || [], k), modes = FONC_MODES[k] || ['E', 'L'];
+      const nivs = v && v.niv ? v.niv : (def.niv.length ? def.niv : (x.niveaux || []));
+      return '<div class="fonc" data-fonc="' + k + '"><span>' + esc(lib) + '</span><select name="fonc-' + k + '" data-act-change="foncmode">' +
+        options([{ v: '', t: 'Selon le rôle (' + defTxt(def) + ')' }].concat(modes.map(m => ({ v: m, t: m === 'E' ? '✏️ Édition' : '👁 Lecture' }))).concat([{ v: 'N', t: '🚫 Non' }]), v ? v.m : '') + '</select>' +
+        (FONC_NIV.indexOf(k) >= 0 ? '<div class="fonc-niv cases"' + (v && v.m !== 'N' ? '' : ' hidden') + '>' + NIVX.map(n => '<label><input type="checkbox" name="foncniv-' + k + '" value="' + n + '"' + (nivs.indexOf(n) >= 0 ? ' checked' : '') + '> ' + n + '</label>').join('') + '</div>' : '') + '</div>';
+    }).join('') + '</div><div class="petit">« Selon le rôle » suit les rôles et niveaux cochés plus haut. Sinon, choisis Édition (voir et modifier), Lecture (voir seulement) ou Non, puis les niveaux des JSP concernés. ' +
+      'Exemple : un encadrant qui n\'est pas responsable peut saisir les présences JSP2 et lire le livret JSP2.</div></div>';
   }
   const MAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
   function texteCode(x) { return 'Bonjour ' + x.nom.split(' ').slice(-1)[0] + ', voici ton code personnel pour l\'appli Gestion section JSP : ' + x.code + '\nAdresse de l\'appli : ' + location.origin + location.pathname.replace(/index\.html$/, ''); }
@@ -681,7 +709,8 @@
   function vueSoiree() {
     const bascule = '<div class="filtres"><button class="puce' + (sousVue === 'soiree' ? ' actif' : '') + '" data-act="sousvue" data-v="soiree">Soirée</button>' +
       (S.dataF ? '<button class="puce' + (sousVue === 'archives' ? ' actif' : '') + '" data-act="sousvue" data-v="archives">Fiches archivées</button>' : '') + '</div>';
-    if (sousVue === 'archives' && S.dataF) return bascule + vueArchives();
+    if (!saisieSoiree() && S.dataF) sousVue = 'archives'; // fiche de suivi en lecture seulement : les fiches archivées
+    if (sousVue === 'archives' && S.dataF) return (saisieSoiree() ? bascule : '') + vueArchives();
     preparerDelegation();
     const so = S.soiree, gD = prochaineDeleg();
     const autreDeleg = gD && !aRole('PEDA') && so && so.date !== gD.date ? '<div class="alerte">🤝 Tu as une délégation pour le ' + esc(dateLongue(gD.date)) + ' (' + esc(gD.niveaux.join(', ') ) + '). ' +
@@ -691,8 +720,8 @@
     const tabs = so.onglets.map(x => '<button class="tab' + (x.id === o.id ? ' actif' : '') + (x.archive ? ' archivee-tab' : '') + '" data-act="tab" data-id="' + x.id + '">' + esc(x.niveau || '?') +
       (x.archive ? ' ✓' : x.archiveEnAttente ? ' ⏳' : '') + '</button>').join('') +
       (so.onglets.length < MAX_ONGLETS ? '<button class="tab plus" data-act="ajouteronglet" aria-label="Ajouter un onglet">＋</button>' : '');
-    const lv = niveauxDe(o.niveau), peutF = droitFiche(so.date, o.niveau), presOk = lv.some(n => droitPres(so.date, n));
-    const livOk = !!(S.dataE && S.dataE.ref) && lv.some(n => droitLivret(so.date, n));
+    const lv = niveauxDe(o.niveau), peutF = droitFiche(so.date, o.niveau), presOk = lv.some(n => lecturePres(so.date, n));
+    const livOk = !!(S.dataE && S.dataE.ref) && lv.some(n => lectureLivret(so.date, n));
     const dispo = [presOk && 'presences', livOk && 'livret', peutF && 'fiche'].filter(Boolean);
     if (dispo.length && dispo.indexOf(o.section) < 0) o.section = dispo[0];
     const verrou = !!(o.archive || o.archiveEnAttente);
@@ -776,7 +805,7 @@
   function nouvelOnglet(date, niveau, base) {
     const f = base || preremplir(ficheVide(), date, niveau);
     const lv = niveauxDe(niveau);
-    return { id: uuid(), niveau: niveau, section: lv.some(n => droitPres(date, n)) ? 'presences' : lv.some(n => droitLivret(date, n)) ? 'livret' : 'fiche', f: f, p: {}, l: {}, archive: null, archiveEnAttente: null };
+    return { id: uuid(), niveau: niveau, section: lv.some(n => lecturePres(date, n)) ? 'presences' : lv.some(n => lectureLivret(date, n)) ? 'livret' : 'fiche', f: f, p: {}, l: {}, archive: null, archiveEnAttente: null };
   }
 
   function ongletActif() { return S.soiree && ongletParId(S.soiree.actif); }
@@ -870,7 +899,7 @@
         marquer: cle => { p.enAttente = cle; p.modifie = false; if (o.archive && droitFiche(S.soiree.date, o.niveau)) planifierAuto('fiche', o); }, inchange: () => { p.modifie = false; } };
     },
     livret(o, niv) {
-      const L = o.l && o.l[niv]; if (!L) return null;
+      const L = o.l && o.l[niv]; if (!L || !droitLivret(S.soiree.date, niv)) return null;
       const cells = Object.keys(L.cells).filter(k => L.cells[k].modifie).map(k => { const [jid, iid] = k.split('|'); return { jid: jid, iid: iid, res: L.cells[k].res, obs: L.cells[k].obs || '' }; });
       if (!cells.length) return null;
       return { action: 'seance.livret', module: 'eval', libelle: 'Livret ' + niv + ' du ' + dFr(S.soiree.date) + ' (' + cells.length + ' case(s))',
@@ -944,10 +973,11 @@
     if (!S.dataE) return '<div class="alerte">Liste des JSP indisponible : connecte-toi une fois avec du réseau pour la charger.</div>';
     const date = S.soiree.date;
     return niveauxDe(o.niveau).map(niv => {
-      if (!droitPres(date, niv)) return '<div class="alerte">Présences ' + niv + ' : pas de droit pour toi ce jour-là.</div>';
-      const p = initPres(o, niv), jsps = jspDuNiveau(niv);
+      if (!lecturePres(date, niv)) return '<div class="alerte">Présences ' + niv + ' : pas de droit pour toi ce jour-là.</div>';
+      const p = initPres(o, niv), jsps = jspDuNiveau(niv), ls = !droitPres(date, niv);
       const c = { Présent: 0, Retard: 0, Absent: 0 }; jsps.forEach(j => c[(p.lignes[j.id] || {}).pres || 'Présent']++);
-      return '<div class="bloc"><div class="bloc-tete"><h3>Présences ' + niv + '</h3>' + boiteEtat('pres', o, niv) + '</div>' +
+      return '<div class="bloc"><div class="bloc-tete"><h3>Présences ' + niv + '</h3>' + (ls ? '<span class="statut brouillon">👁 lecture seule</span>' : boiteEtat('pres', o, niv)) + '</div>' +
+        (ls ? '<p class="petit">Tu vois ce qui a été enregistré pour ' + niv + ' sans pouvoir le modifier.</p><fieldset class="lecture-seule" disabled>' : '') +
         '<div class="petit" id="cpt-' + niv + '">' + c.Présent + ' présent(s) · ' + c.Retard + ' retard(s) · ' + c.Absent + ' absent(s)</div>' +
         '<div class="champs" style="margin:10px 0"><div class="champ"><label>Type de séance</label><select data-pf="type" data-niv="' + niv + '">' + options(S.dataE.types, p.type) + '</select></div>' +
         '<div class="champ"><label>Intitulé (contenu)</label><input data-pf="intitule" data-niv="' + niv + '" value="' + esc(p.intitule) + '"></div></div>' +
@@ -955,7 +985,7 @@
           : '<div class="vide">Aucun JSP actif en ' + niv + '.</div>') + notePauses(o, niv) +
         '<div class="champs" style="margin-top:12px"><div class="champ large"><label>Remarque générale : motivation et discipline des JSP pendant le cours</label>' +
         '<textarea data-pf="remarque" data-niv="' + niv + '" placeholder="Ambiance du groupe, implication, comportement… (facultatif, jamais visible par les JSP)">' + esc(p.remarque || '') + '</textarea></div></div>' +
-        '<p class="petit">💾 Tout s\'enregistre automatiquement quelques secondes après chaque modification (sur l\'appareil, puis dans le Sheet dès qu\'il y a du réseau).</p>' +
+        (ls ? '</fieldset>' : '<p class="petit">💾 Tout s\'enregistre automatiquement quelques secondes après chaque modification (sur l\'appareil, puis dans le Sheet dès qu\'il y a du réseau).</p>') +
         '<p class="petit">Discipline et motivation : 1 = insuffisant · 2 = fragile · 3 = bien · 4 = très bien. Tout le monde part à 4 : ne change que ce qui s\'en écarte. Toucher à nouveau une note l\'efface.</p></div>';
     }).join('');
   }
@@ -1183,10 +1213,11 @@
   function tablesLivret(o) {
     const date = S.soiree.date;
     return niveauxDe(o.niveau).map(niv => {
-      if (!droitLivret(date, niv)) return '<div class="alerte">Livret ' + niv + ' : pas de droit pour toi ce jour-là.</div>';
+      if (!lectureLivret(date, niv)) return '<div class="alerte">Livret ' + niv + ' : pas de droit pour toi ce jour-là.</div>';
+      const lsL = !droitLivret(date, niv);
       const L = initLivret(o, niv), jsps = jspDuNiveau(niv), abs = absentsDu(o, niv), soir = lignesCeSoir(niv);
       const lignes = refNiveau(niv).filter(it => !lvCeSoir || !soir.size || soir.has(it.id));
-      const etat = boiteEtat('livret', o, niv);
+      const etat = lsL ? '<span class="statut brouillon">👁 lecture seule</span>' : boiteEtat('livret', o, niv);
       let corps = '', partie = '';
       const q = lvQ.trim().toLowerCase();
       lignes.forEach(it => {
@@ -1293,16 +1324,17 @@
     const nEch = habOk() ? S.dataH.echanges.filter(x => !x.archive).length : Ez.echanges ? (Ez.echanges.liste || []).filter(x => !x.archive).length : 0;
     // Toutes les vues en tuiles (plus de bande à faire glisser)
     const T = [];
-    if (suit) T.push(['liste', '🎓', 'JSP'], ['apc', '🧩', 'APC', nApc]);
+    if (suit) T.push(['liste', '🎓', 'JSP']);
+    if (Ez.apc && peut('apc')) T.push(['apc', '🧩', 'APC', nApc]);
     if (Ez.carnet) T.push(['carnets', '✍️', 'Carnets', nbCarnetsNouveaux()]);
-    if (Ez.quiz) T.push(['quiz', '🧠', 'Quiz', peda ? Ez.quiz.erreurs.length : 0]);
-    if (Ez.quizSuivi && (peda || suit || peut('quizsuivi'))) T.push(['quizsuivi', '🎯', 'Quiz de suivi']);
+    if (Ez.quiz || nivE('quiz').length) T.push(['quiz', '🧠', 'Quiz d\'entraînement', peda && Ez.quiz ? Ez.quiz.erreurs.length : 0]);
+    if (Ez.quizSuivi && peut('quizsuivi')) T.push(['quizsuivi', '🎯', 'Quiz de suivi']);
     if (peda) T.push(['report', '📤', 'À reporter GestJSP', (Ez.report || []).length]);
     if (peda || (suit && Ez.stats)) T.push(['stats', '📊', 'Statistiques']);
     if (Ez.progEval && Ez.ref) T.push(['programme', '🗺️', 'Programme']);
     if (Ez.echanges || habOk()) T.push(['habillement', '🧥', 'Habillement', nEch]);
-    if (peda) T.push(['memos', '📄', 'Fiches mémo'], ['passage', '🏁', 'Fin de saison']);
-    else if (peut('memos')) T.push(['memosenc', '📄', 'Fiches mémo']);
+    if (peutE('memos')) T.push(['memos', '📄', 'Fiches mémo']); else if (peut('memos')) T.push(['memosenc', '📄', 'Fiches mémo']);
+    if (peda) T.push(['passage', '🏁', 'Fin de saison']);
     const ok = v => T.some(t => t[0] === v) || (v === 'fiche' && suit);
     if (!ok(jspVue)) jspVue = T.length ? T[0][0] : 'liste';
     const tete = T.length > 1 ? '<div class="tuiles">' + T.map(t => '<button class="tuile' + (jspVue === t[0] || (t[0] === 'liste' && jspVue === 'fiche') ? ' actif' : '') + '" data-act="jspvue" data-v="' + t[0] + '"><span class="tuile-ic">' + t[1] + '</span><span>' + t[2] + '</span>' +
@@ -1507,7 +1539,8 @@
     const E = S.dataE, par = {};
     (E.apc || []).forEach(a => (par[a.id] = par[a.id] || []).push(a));
     const ids = Object.keys(par).filter(id => apcTous || par[id].some(a => APC_OUVERTS.indexOf(a.statut) >= 0)).sort().reverse();
-    return '<div class="filtres"><button class="puce' + (!apcTous ? ' actif' : '') + '" data-act="apctous" data-v="0">À traiter</button><button class="puce' + (apcTous ? ' actif' : '') + '" data-act="apctous" data-v="1">Tous</button></div>' +
+    return (nivE('apc').length ? '<div class="btns"><button class="btn principal" data-act="apcnouveau">＋ Ajouter un APC</button></div>' : '') +
+      '<div class="filtres"><button class="puce' + (!apcTous ? ' actif' : '') + '" data-act="apctous" data-v="0">À traiter</button><button class="puce' + (apcTous ? ' actif' : '') + '" data-act="apctous" data-v="1">Tous</button></div>' +
       (ids.length ? ids.map(id => {
         const l = par[id], a = l[0], st = {}; l.forEach(x => st[x.statut] = (st[x.statut] || 0) + 1);
         return '<button class="carte" data-act="apcouvrir" data-id="' + esc(id) + '"><div class="corps"><div class="ligne-haut"><span class="badge">' + esc(a.niv) + '</span><b>' + esc(id) + '</b>' +
@@ -1517,14 +1550,41 @@
       }).join('') : '<div class="vide">🎯 Aucun APC ' + (apcTous ? '' : 'à traiter') + '.</div>');
   }
 
+  /** v1.16 : ajouter un APC à la main (un ou plusieurs JSP, ligne du livret ou sujet libre). */
+  let apcNv = null;
+  function panneauNouvelApc() {
+    const nivs = nivE('apc'); if (!nivs.length) return;
+    const Z = apcNv = apcNv && nivs.indexOf(apcNv.niv) >= 0 ? apcNv : { niv: nivs[0], type: 'livret' }, F = Z.f || {};
+    const jsps = ((S.dataE && S.dataE.jsp) || []).filter(j => j.niveau === Z.niv && j.statut === 'Actif').sort((a, b) => nomJsp(a).localeCompare(nomJsp(b), 'fr'));
+    const lignes = refNiveau(Z.niv), parties = [];
+    lignes.forEach(it => { if (parties.indexOf(it.partie) < 0) parties.push(it.partie); });
+    ouvrirPanneau('<h2>＋ Ajouter un APC</h2><form id="fApcN" class="champs" onsubmit="return false">' +
+      '<div class="champ"><label>Niveau</label><select name="niv" data-act-change="apcnniv">' + options(nivs, Z.niv) + '</select></div>' +
+      '<div class="champ"><label>Date prévue (facultatif)</label><input type="date" name="prevu" value="' + esc(F.prevu || '') + '"></div>' +
+      '<div class="champ large"><label>JSP concerné(s)</label><div class="cases apc-jsp">' + (jsps.map(j => '<label><input type="checkbox" name="jid" value="' + esc(j.id) + '"' + ((F.jids || []).indexOf(j.id) >= 0 ? ' checked' : '') + '> ' + esc(nomJsp(j)) + '</label>').join('') || '<span class="petit">Aucun JSP actif.</span>') + '</div></div>' +
+      '<div class="champ large"><label>Sujet</label><div class="seg">' + [['livret', 'Une ligne du livret'], ['libre', 'Sujet libre']].map(([v, t]) => '<button type="button" class="seg-b' + (Z.type === v ? ' on présent' : '') + '" data-act="apcntype" data-v="' + v + '">' + t + '</button>').join('') + '</div></div>' +
+      (Z.type === 'livret' ? '<div class="champ large"><label>Ligne du livret ' + esc(Z.niv) + '</label>' + (lignes.length ? '<select name="iid"><option value="">— Choisir —</option>' +
+        parties.map(pt => '<optgroup label="' + esc(pt) + '">' + lignes.filter(it => it.partie === pt).map(it => '<option value="' + esc(it.id) + '">' + esc(it.lib) + '</option>').join('') + '</optgroup>').join('') + '</select>'
+        : '<p class="petit">Livret indisponible pour toi : choisis « Sujet libre ».</p>') + '</div>'
+        : '<div class="champ large"><label>Sujet de l\'APC</label><input name="sujet" maxlength="200" placeholder="ex. Reprise des nœuds"></div>') +
+      '<div class="champ large"><label>Encadrant(s) de l\'APC</label><input name="enc" value="' + esc(F.enc != null ? F.enc : moi().nom) + '" list="listePers2"><datalist id="listePers2">' + (S.data.personnes || []).map(p => '<option value="' + esc(p.nom) + '">').join('') + '</datalist></div>' +
+      '<div class="champ large"><label>Objectif (facultatif)</label><textarea name="obj" maxlength="1000">' + esc(F.obj || '') + '</textarea></div>' +
+      '<div class="champ large"><label>Pourquoi cet APC ? (facultatif)</label><input name="note" maxlength="500" placeholder="Ce qui a été observé" value="' + esc(F.note || '') + '"></div>' +
+      '<p id="errApcN" class="alerte rouge champ large" style="display:none;margin:0"></p>' +
+      '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="apcnok">Créer l\'APC</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>');
+  }
+  function lireApcN() {
+    const f = document.getElementById('fApcN'); if (!f || !apcNv) return; const v = k => f.elements[k] ? f.elements[k].value : '';
+    apcNv.f = { jids: [...f.querySelectorAll('[name=jid]:checked')].map(x => x.value), prevu: v('prevu'), enc: v('enc'), obj: v('obj'), note: v('note') };
+  }
   function ouvrirApc(id) {
     const l = (S.dataE.apc || []).filter(a => a.id === id);
     if (!l.length) { toast('APC introuvable.', true); return; }
-    const lecture = !aRole('PEDA') && l.every(x => APC_OUVERTS.indexOf(x.statut) < 0);
+    const fermeDroit = nivE('apc').indexOf(l[0].niv) < 0, lecture = fermeDroit || (!aRole('PEDA') && l.every(x => APC_OUVERTS.indexOf(x.statut) < 0));
     const a = l[0], ch = (k, lab, zone) => '<div class="champ large"><label>' + lab + '</label>' + (zone ? '<textarea name="' + k + '">' + esc(a[k]) + '</textarea>' : '<input name="' + k + '" value="' + esc(a[k]) + '"' + (k === 'enc' ? ' list="listePers"' : '') + '>') + '</div>';
     ouvrirPanneau('<h2>' + esc(id) + ' · ' + esc(a.niv) + '</h2><div class="petit">' + (l.length > 1 ? '👥 APC de groupe (' + l.length + ' JSP)' : '👤 APC individuel') + ' · détecté le ' + dFr(a.detect) + ' (' + esc(a.sea) + ')</div>' +
       '<div class="info" style="margin-top:8px"><b>' + esc(a.part) + '</b><br>' + esc(a.lib) + (a.obso ? '<br>Observation d\'origine : « ' + esc(a.obso) + ' »' : '') + '</div>' +
-      (lecture ? '<div class="alerte" style="margin-top:8px">🔒 APC terminé : seul le responsable pédagogique peut le modifier.</div>' : '') +
+      (lecture ? '<div class="alerte" style="margin-top:8px">' + (fermeDroit ? '👁 APC en lecture seule pour toi.' : '🔒 APC terminé : seul le responsable pédagogique peut le modifier.') + '</div>' : '') +
       '<form id="fApc" class="champs" style="margin-top:12px" onsubmit="return false"><fieldset class="champs" style="border:0;padding:0;margin:0;grid-column:1/-1"' + (lecture ? ' disabled' : '') + '>' +
       '<div class="champ"><label>Date prévue</label><input type="date" name="prevu" value="' + esc(a.prevu) + '"></div>' + ch('enc', 'Encadrant(s) APC') +
       '<datalist id="listePers">' + (S.data.personnes || []).map(p => '<option value="' + esc(p.nom) + '">').join('') + '</datalist>' +
@@ -1662,7 +1722,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.8.0', fiche: '1.5.0', eval: '1.9.0', hab: '1.2.0' };
+  const VERSIONS_API = { planning: '1.9.0', fiche: '1.6.0', eval: '1.10.0', hab: '1.3.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -1869,7 +1929,9 @@
       faits.map(k => '<div class="deleg"><div>' + esc(k.slice(k.indexOf('|') + 1)) + ' <span class="badge">' + esc(k.split('|')[0]) + '</span></div><div class="petit">' + f[k].nb + ' fois · ' + dFr(f[k].der) + '</div></div>').join('') + '</div>';
   }
   function vueQuizEnc() {
-    const E = S.dataE, Q = E.quiz, peda = E.droitsLivret && E.droitsLivret.report, nivs = niveauxSuivis();
+    const E = S.dataE, Q = E.quiz || { themes: [], questions: [], stat: {}, faits: {}, erreurs: [] }, peda = E.droitsLivret && E.droitsLivret.report, nivs = niveauxSuivis();
+    const QE = E.quizEdition || [], editable = (niv, th) => QE.some(q => q.niv === niv && q.theme === th);
+    const enPrep = []; QE.forEach(q => { const k = q.niv + '|' + q.theme; if (Q.themes.indexOf(k) < 0 && enPrep.indexOf(k) < 0) enPrep.push(k); });
     const actifs = E.jsp.filter(j => j.statut === 'Actif' && nivs.indexOf(j.niveau) >= 0 && !enPause(j.id));
     const aide = '<details class="bloc"' + (Q.themes.length ? '' : ' open') + '><summary><b>Comment ajouter des questions ?</b></summary><p class="petit">Dans le Sheet du livret, onglet <b>« _AppliQuiz »</b> : une ligne par question. Niveau (JSP1 à JSP4, ou TOUS), Thème (= le nom du quiz : reprends le thème du planning pour que la fiche mémo s\'affiche à côté), Question, 2 à 4 réponses, la lettre de la bonne réponse, une explication (montrée après la réponse), une image (lien Drive) si besoin, et Active = Oui.</p>' +
       '<p class="petit">Laisse la colonne ID vide : l\'appli la remplit. Un quiz tire au hasard 10 questions au plus et mélange l\'ordre des réponses. Les JSP voient les quiz de leur niveau et des niveaux d\'avant.</p></details>';
@@ -1878,11 +1940,58 @@
       const niv = k.split('|')[0], th = k.slice(k.indexOf('|') + 1), qs = Q.questions.filter(q => q.niv === niv && q.theme === th);
       const cible = actifs.filter(j => niv === 'TOUS' || j.niveau === niv), faits = cible.filter(j => (Q.faits[j.id] || {})[k]);
       const rates = qs.map(q => ({ q: q, s: Q.stat[q.id] || [0, 0] })).filter(x => x.s[1] >= 2 && x.s[0] / x.s[1] >= 0.3).sort((a, b) => b.s[0] / b.s[1] - a.s[0] / a.s[1]).slice(0, 3);
-      return '<div class="bloc"><div class="bloc-tete"><h3>' + esc(th) + '</h3><span class="badge">' + esc(niv === 'TOUS' ? 'Tous' : niv) + '</span></div><div class="petit">' + qs.length + ' question(s) · fait par ' + faits.length + ' JSP sur ' + cible.length + (niv === 'TOUS' ? '' : ' en ' + niv) + '</div>' +
+      return '<div class="bloc"><div class="bloc-tete"><h3>' + esc(th) + '</h3><span class="badge">' + esc(niv === 'TOUS' ? 'Tous' : niv) + '</span>' +
+        (editable(niv, th) ? '<button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(th) + '">Modifier</button>' : '') + '</div><div class="petit">' + qs.length + ' question(s) · fait par ' + faits.length + ' JSP sur ' + cible.length + (niv === 'TOUS' ? '' : ' en ' + niv) + '</div>' +
         (rates.length ? '<div class="ent-c"><b>Les plus ratées</b>' + rates.map(x => '<div class="petit">• ' + esc(x.q.q) + ' — <b>' + Math.round(100 * x.s[0] / x.s[1]) + ' %</b> d\'erreurs (' + x.s[1] + ' réponses) · bonne réponse : ' + esc(x.q.bonne) + '</div>').join('') + '</div>' : '') +
         (cible.length ? '<details><summary class="petit">Qui l\'a fait ?</summary><div class="petit">✅ ' + (faits.map(nomJsp).join(', ') || 'personne') + '</div><div class="petit">⬜ ' + (cible.filter(j => faits.indexOf(j) < 0).map(nomJsp).join(', ') || 'personne') + '</div></details>' : '') + '</div>';
     }).join('');
-    return err + (h || '<div class="vide">Aucun quiz actif pour l\'instant.</div>') + aide;
+    const prep = enPrep.length ? '<div class="bloc"><h3>En préparation (aucune question active)</h3>' + enPrep.map(k => { const niv = k.split('|')[0], th = k.slice(k.indexOf('|') + 1);
+      return '<div class="prog-l"><div>' + esc(th) + ' <span class="badge">' + esc(niv === 'TOUS' ? 'Tous' : niv) + '</span></div><button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(th) + '">Modifier</button></div>'; }).join('') + '</div>' : '';
+    return (mesNiveauxQE().length ? '<div class="btns"><button class="btn principal" data-act="qenouveau">＋ Nouveau quiz d\'entraînement</button></div>' : '') +
+      '<p class="petit">Les quiz d\'entraînement servent aux JSP à réviser seuls, autant de fois qu\'ils veulent (score vu par eux seuls). Le thème du quiz reprend celui du planning : la fiche mémo s\'affiche alors à côté.</p>' +
+      err + (h || '<div class="vide">Aucun quiz actif pour l\'instant.</div>') + prep + (peda ? aide : '');
+  }
+  /* ----- v1.16 : écrire les quiz d'entraînement dans l'appli (questions, réponses, explication, photo) ----- */
+  let qeEdit = null;
+  const mesNiveauxQE = () => nivE('quiz').concat(aRole('PEDA') ? ['TOUS'] : []);
+  function imgVue(x) {
+    if (x.imgData) return x.imgData;
+    const m = String(x.img || '').match(/(?:\/d\/|[?&]id=)([\w-]{20,})/);
+    return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w400' : /^https:\/\//.test(x.img || '') ? x.img : '';
+  }
+  function panneauQE() {
+    const Z = qeEdit, nivs = mesNiveauxQE();
+    const themes = ((S.data && S.data.referentiel) || []).filter(r => Z.niv === 'TOUS' || r.cycle === Z.niv).map(r => r.theme).filter((x, i, a) => a.indexOf(x) === i);
+    ouvrirPanneau('<h2>' + (Z.ancienTheme ? 'Modifier le quiz' : 'Nouveau quiz d\'entraînement') + '</h2><form id="fQE" class="champs" onsubmit="return false">' +
+      '<div class="champ"><label>Niveau</label><select name="niv" data-act-change="qeniv"' + (Z.ancienTheme ? ' disabled' : '') + '>' + options(nivs.map(n => ({ v: n, t: n === 'TOUS' ? 'Pour tous' : n })), Z.niv) + '</select></div>' +
+      '<div class="champ large"><label>Thème (nom du quiz)</label><input name="theme" maxlength="120" list="qeThemes" value="' + esc(Z.theme) + '" placeholder="Reprends le thème du planning"><datalist id="qeThemes">' + themes.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist></div>' +
+      Z.questions.map((x, i) => '<div class="qs-q champ large' + (x.actif === false ? ' qe-inactif' : '') + '"><div class="bloc-tete"><b>Question ' + (i + 1) + '</b>' + (Z.questions.length > 1 ? '<button type="button" class="btn lien" data-act="qesupq" data-i="' + i + '">Retirer</button>' : '') + '</div>' +
+        '<textarea name="q' + i + '" maxlength="500" placeholder="La question">' + esc(x.q) + '</textarea>' +
+        [0, 1, 2, 3].map(k => '<label class="qs-c"><input type="radio" name="b' + i + '" value="' + k + '"' + (x.bon === k ? ' checked' : '') + ' title="Bonne réponse"><input name="c' + i + '_' + k + '" maxlength="200" value="' + esc(x.rep[k] || '') + '" placeholder="Réponse ' + 'ABCD'.charAt(k) + (k < 2 ? '' : ' (facultatif)') + '"></label>').join('') +
+        '<input name="e' + i + '" maxlength="500" value="' + esc(x.expl || '') + '" placeholder="Explication montrée après la réponse (facultatif)">' +
+        (imgVue(x) ? '<img class="qe-img" src="' + esc(imgVue(x)) + '" alt="" referrerpolicy="no-referrer"><button type="button" class="btn lien" data-act="qeimgsuppr" data-i="' + i + '">Retirer la photo</button>' : '') +
+        '<label class="petit">📷 ' + (imgVue(x) ? 'Changer la photo' : 'Ajouter une photo (facultatif)') + ' <input type="file" accept="image/*" data-act-change="qeimg" data-i="' + i + '"></label>' +
+        '<label class="petit"><input type="checkbox" name="a' + i + '"' + (x.actif === false ? '' : ' checked') + '> Question active (montrée aux JSP)</label></div>').join('') +
+      '<div class="champ large"><div class="btns"><button type="button" class="btn contour" data-act="qeajq">＋ Ajouter une question</button></div><p class="petit">Coche le rond devant la bonne réponse. Un quiz tire 10 questions au plus et mélange les réponses.</p></div>' +
+      '<p id="errQE" class="alerte rouge champ large" style="display:none;margin:0"></p>' +
+      '<div class="champ large"><div class="btns"><button type="button" class="btn principal" data-act="qeok">Enregistrer le quiz</button>' +
+      (Z.ancienTheme ? '<button type="button" class="btn contour" data-act="qesuppr">Supprimer le quiz</button>' : '') + '<button type="button" class="btn contour" data-act="fermer">Annuler</button></div></div></form>');
+  }
+  function lireQE() {
+    const f = document.getElementById('fQE'); if (!f) return;
+    const Z = qeEdit, v = n => f.elements[n] ? f.elements[n].value : '';
+    if (!Z.ancienTheme) Z.niv = v('niv') || Z.niv; Z.theme = v('theme');
+    Z.questions = Z.questions.map((x, i) => { const b = f.querySelector('[name=b' + i + ']:checked');
+      return Object.assign(x, { q: v('q' + i), rep: [0, 1, 2, 3].map(k => v('c' + i + '_' + k)), bon: b ? Number(b.value) : -1, expl: v('e' + i), actif: !!(f.elements['a' + i] && f.elements['a' + i].checked) }); });
+  }
+  function reduireImage(file) {
+    return new Promise((ok, ko) => {
+      const r = new FileReader();
+      r.onload = () => { const im = new Image(); im.onload = () => { const k = Math.min(1, 1000 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+        c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', 0.75)); };
+        im.onerror = () => ko(new Error('Image illisible.')); im.src = r.result; };
+      r.onerror = () => ko(new Error('Fichier illisible.')); r.readAsDataURL(file);
+    });
   }
   /** Note de carnet lue par moi : marquée dans le Sheet (Livret 1.8), en attente d'envoi, ou (ancienne API) vue avant la dernière ouverture des carnets. */
   function carnetLu(e) {
@@ -1937,8 +2046,8 @@
 
   /* ----- v1.15 : quiz de suivi (créés par le responsable pédagogique et les responsables de niveau) ----- */
   let qsOuvert = null, qsEdit = null;
-  const mesNiveauxQS = () => aRole('PEDA') ? NIVEAUX_FICHE.filter(n => /^JSP[1-4]$/.test(n)) : (peut('quizsuivi') ? (moi().niveaux || []) : []);
-  const peutEditerQS = q => aRole('PEDA') || (peut('quizsuivi') && q.niveaux.length && q.niveaux.every(n => (moi().niveaux || []).indexOf(n) >= 0));
+  const mesNiveauxQS = () => nivE('quizsuivi');
+  const peutEditerQS = q => aRole('PEDA') || (q.niveaux.length && q.niveaux.every(n => nivE('quizsuivi').indexOf(n) >= 0));
   function vueQuizSuivi() {
     const E = S.dataE, L = (E.quizSuivi || []).slice().sort((a, b) => String(b.le).localeCompare(String(a.le)));
     const jsps = (E.jsp || []).filter(j => j.statut === 'Actif'), att = S.outbox.filter(o => o.action === 'quizsuivi.enregistrer').length;
@@ -1992,7 +2101,7 @@
   }
 
   /* ----- v1.15 : questions d'aide du carnet de bord (liste générale et questions d'un cours) ----- */
-  const peutQuestionsCours = c => aRole('PEDA') || c.leader === moi().nom || (peut('carnets') && cyclesDe(c.tranche).length && cyclesDe(c.tranche).every(n => (moi().niveaux || []).indexOf(n) >= 0));
+  const peutQuestionsCours = c => aRole('PEDA') || c.leader === moi().nom || (cyclesDe(c.tranche).length && cyclesDe(c.tranche).every(n => nivE('carnets').indexOf(n) >= 0));
   function panneauQuestions(n) {
     const Q = (S.dataE && S.dataE.carnetQuestions) || [], c = n ? trouverCours(Number(n)) : null, peda = aRole('PEDA');
     const supp = q => peda || q.par === moi().nom ? '<button class="btn lien" data-act="cqsuppr" data-id="' + esc(q.id) + '" data-n="' + esc(n || '') + '">✕</button>' : '';
@@ -2015,12 +2124,13 @@
   }
 
   /* ----- Entretiens individuels et mise de côté (fiche JSP) ----- */
+  const peutSuivreJ = j => aRole('PEDA') || nivE('presences').indexOf(j.niveau) >= 0 || nivE('livret').indexOf(j.niveau) >= 0;
   function blocEntretiens(j) {
-    const l = ((S.dataE && S.dataE.entretiens) || []).filter(e => e.jid === j.id), der = l[0];
+    const l = ((S.dataE && S.dataE.entretiens) || []).filter(e => e.jid === j.id), der = l[0], ed = peutSuivreJ(j);
     const champ = (t, v) => v ? '<div class="ent-c"><b>' + t + '</b><div>' + esc(v).replace(/\n/g, '<br>') + '</div></div>' : '';
     const fiche = (e, ouvert) => '<details class="ent"' + (ouvert ? ' open' : '') + '><summary><b>' + dFr(e.date) + '</b> · ' + esc(e.par) + '</summary>' + champ('🎯 Objectifs fixés <span class="partage">👁 vu par le JSP</span>', e.objectifs) + champ('👍 Points forts <span class="partage">👁 vu par le JSP</span>', e.forts) +
-      champ('📈 Axes de progrès <span class="partage">👁 vu par le JSP</span>', e.progres) + champ('📝 Notes <span class="prive">🔒 privé</span>', e.notes) + '<button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '" data-id="' + esc(e.id) + '">Corriger</button></details>';
-    return '<div class="bloc"><div class="bloc-tete"><h3>Entretiens individuels</h3><button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '">＋ Nouvel entretien</button></div>' +
+      champ('📈 Axes de progrès <span class="partage">👁 vu par le JSP</span>', e.progres) + champ('📝 Notes <span class="prive">🔒 privé</span>', e.notes) + (ed ? '<button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '" data-id="' + esc(e.id) + '">Corriger</button>' : '') + '</details>';
+    return '<div class="bloc"><div class="bloc-tete"><h3>Entretiens individuels</h3>' + (ed ? '<button class="btn lien" data-act="entretien" data-jid="' + esc(j.id) + '">＋ Nouvel entretien</button>' : '') + '</div>' +
       (der ? (der.objectifs ? '<div class="info">🎯 <b>Objectifs fixés le ' + dFr(der.date) + '</b><br>' + esc(der.objectifs).replace(/\n/g, '<br>') + '</div>' : '') + l.map((e, i) => fiche(e, false)).join('') : '<p class="petit">Aucun entretien enregistré. La fiche ci-dessus (livret, présences, comportement, ICP) sert de base pour le préparer.</p>') + '</div>';
   }
   function panneauEntretien(jid, id) {
@@ -2035,7 +2145,7 @@
       '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="entretienok" data-jid="' + esc(jid) + '" data-id="' + esc(id || '') + '">Enregistrer</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div></form>');
   }
   function blocPause(j) {
-    if (j.statut !== 'Actif') return '';
+    if (j.statut !== 'Actif' || !peutSuivreJ(j)) return '';
     const p = S.dataE.pauses && S.dataE.pauses[j.id];
     return '<div class="bloc"><h3>Mise de côté temporaire</h3>' + (p ?
       '<div class="alerte">⏸ Mis(e) de côté depuis le ' + dFr(p.depuis) + (p.jusqua ? ' jusqu\'au ' + dFr(p.jusqua) : '') + (p.motif ? ' · ' + esc(p.motif) : '') + '</div><div class="btns"><button class="btn contour" data-act="reprise" data-jid="' + esc(j.id) + '">Reprend maintenant</button></div>' :
@@ -2058,7 +2168,7 @@
   /* ----- v1.10 : auto-positionnement, quiz, carnet de bord, tenue, jalons ----- */
   const AP = { S: ['👍', 'Je sais faire'], P: ['🤔', 'Pas encore sûr'], A: ['🙋', 'Besoin d\'aide'] };
   const lectureSeule = () => !!apercu;
-  function rafraichirEspace() { if (apercu) afficherApercu(); else rendre(); }
+  function rafraichirEspace() { rendre(); }
   const texteBr = t => esc(t).replace(/\n/g, '<br>');
   function apBoutons(D, iid) {
     const v = (D.autopos || {})[iid], cur = v ? v[0] : '';
@@ -2118,7 +2228,7 @@
         '<div class="btns"><button class="btn contour" data-act="evue" data-v="livret">Voir mon livret</button></div></div>' +
       (quizSuiviAFaire(D).length ? '<div class="bloc jalon-new"><h3>🎯 Quiz de suivi à faire</h3>' + quizSuiviAFaire(D).map(q => '<div class="ligne-j"><b>' + esc(q.titre) + '</b> <span class="petit">· ' + q.questions.length + ' question(s)</span></div>').join('') +
         '<div class="btns"><button class="btn principal" data-act="qsvoir">J\'y vais</button></div></div>' : '') +
-      (qz.length ? '<div class="bloc"><h3>🧠 Réviser</h3><p class="petit">' + qz.length + ' quiz disponible(s)' + (aFaire ? ', dont ' + aFaire + ' que tu n\'as pas encore fait(s)' : '') + '.</p><div class="btns"><button class="btn contour" data-act="evue" data-v="reviser">Faire un quiz</button></div></div>' : '') +
+      (qz.length ? '<div class="bloc"><h3>🧠 Réviser</h3><p class="petit">' + qz.length + ' quiz d\'entraînement disponible(s)' + (aFaire ? ', dont ' + aFaire + ' que tu n\'as pas encore fait(s)' : '') + '.</p><div class="btns"><button class="btn contour" data-act="evue" data-v="reviser">Faire un quiz</button></div></div>' : '') +
       (tous.length ? '<div class="bloc"><h3>🏅 Mes jalons (' + tous.length + ')</h3>' + tous.slice(0, 3).map(ligneJalon).join('') + (tous.length > 3 ? '<div class="btns"><button class="btn lien" data-act="evue" data-v="livret">Tous mes jalons</button></div>' : '') + '</div>' : '');
   }
   function espaceLivret(D) {
@@ -2175,7 +2285,7 @@
     const out = [], ref = {}; (D.ref || []).forEach(i => ref[i.id] = i);
     (D.evals || []).forEach(x => { const it = ref[x[0]]; if (it) out.push({ k: 'ev|' + x[0] + '|' + x[1] + '|' + x[3] + '|' + x[2], txt: '📘 Évaluation ' + x[2] + ' : « ' + it.lib + ' »', v: 'livret', d: x[3] }); });
     memosUniques(D).forEach(m => out.push({ k: 'memo|' + m.id, txt: '📄 Nouvelle fiche mémo : ' + m.nom, v: 'fiches' }));
-    quizDispo(D).forEach(q => out.push({ k: 'quiz|' + q.niv + '|' + q.theme, txt: '🧠 Nouveau quiz pour réviser : ' + q.theme, v: 'reviser' }));
+    quizDispo(D).forEach(q => out.push({ k: 'quiz|' + q.niv + '|' + q.theme, txt: '🧠 Nouveau quiz d\'entraînement : ' + q.theme, v: 'reviser' }));
     (D.quizSuivi || []).filter(q => q.ouvert && !q.fait).forEach(q => out.push({ k: 'qs|' + q.id, txt: '🎯 Quiz de suivi à faire : ' + q.titre, v: 'suivi' }));
     (D.carnet || []).filter(e => e.lue).forEach(e => out.push({ k: 'lu|' + e.id, txt: '✍️ Tes encadrants ont lu ta note du ' + dFr(e.date), v: 'carnet' }));
     ((D.habillement && D.habillement.demandes) || []).filter(d => d.n).forEach(d => out.push({ k: 'hab|' + d.n + '|' + d.statut + '|' + (d.reponse ? 1 : 0), txt: '🧥 Ta demande d\'échange (' + d.cat + ') : ' + d.statut + (d.reponse ? ' · réponse reçue' : ''), v: 'moi' }));
@@ -2309,7 +2419,7 @@
     const p = (v, lib) => '<button class="puce' + (revVue === v ? ' actif' : '') + '" data-act="revvue" data-v="' + v + '">' + lib + '</button>';
     const nS = quizSuiviAFaire(D).length;
     if (revVue === 'suivi' && !(D.quizSuivi || []).length) revVue = 'quiz';
-    return '<h2 class="titre-vue">Réviser</h2><div class="filtres">' + p('quiz', '🧠 Quiz') + ((D.quizSuivi || []).length ? p('suivi', '🎯 Quiz de suivi' + (nS ? ' <span class="compte">' + nS + '</span>' : '')) : '') + p('fiches', '📄 Fiches mémo') + '</div>' +
+    return '<h2 class="titre-vue">Réviser</h2><div class="filtres">' + p('quiz', '🧠 Quiz d\'entraînement') + ((D.quizSuivi || []).length ? p('suivi', '🎯 Quiz de suivi' + (nS ? ' <span class="compte">' + nS + '</span>' : '')) : '') + p('fiches', '📄 Fiches mémo') + '</div>' +
       (revVue === 'fiches' ? espaceFiches(D) : revVue === 'suivi' ? espaceQuizSuivi(D) : quizListe(D));
   }
 
@@ -2375,11 +2485,12 @@
     return espaceVue === 'livret' ? espaceLivret(D) : espaceVue === 'cours' ? espaceCours(D) : espaceVue === 'reviser' ? espaceReviser(D) : espaceVue === 'carnet' ? espaceCarnet(D) : espaceVue === 'moi' ? espaceMoi(D) : espaceAccueil(D);
   }
   function rendreEspace() {
-    const D = S.espace, y = window.scrollY;
+    const D = ED(), y = window.scrollY;
     const ong = (v, ic, lib) => '<button class="' + (espaceVue === v ? 'actif' : '') + '" data-act="evue" data-v="' + v + '"><span class="ico">' + ic + '</span>' + lib + '</button>';
     const nN = apercu ? 0 : notifsEspace().filter(x => !x.lu).length;
-    const cloche = '<button class="cloche' + (nN ? ' actif' : '') + '" data-act="enotifs" aria-label="Nouveautés" title="Nouveautés">🔔' + (nN ? '<span class="compte">' + nN + '</span>' : '') + '</button>';
-    app.innerHTML = '<div class="haut" id="haut">' + entete('Espace JSP', D.jsp.prenom + ' · ' + D.jsp.niveau, cloche) + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
+    const cloche = apercu ? '' : '<button class="cloche' + (nN ? ' actif' : '') + '" data-act="enotifs" aria-label="Nouveautés" title="Nouveautés">🔔' + (nN ? '<span class="compte">' + nN + '</span>' : '') + '</button>';
+    const bandeau = apercu ? '<div class="bandeau-apercu"><span>👁 Espace de <b>' + esc(D.jsp.prenom + ' ' + (D.jsp.nom || '')) + '</b> · ' + esc(D.jsp.niveau) + ' · lecture seule (les quiz s\'essaient sans rien enregistrer)</span><button class="btn" data-act="apercujfin">Quitter</button></div>' : '';
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Espace JSP', D.jsp.prenom + ' · ' + D.jsp.niveau, cloche) + bandeau + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main>' + contenuEspace(D) + '</main><nav class="nav">' + ong('accueil', '🏠', 'Accueil') + ong('livret', '📘', 'Livret') + ong('cours', '📅', 'Cours') + ong('reviser', '🧠', 'Réviser') + ong('carnet', '✍️', 'Carnet') + ong('moi', '👤', 'Moi') + '</nav>';
     window.scrollTo(0, y); majEtat(); majHaut();
   }
@@ -2457,14 +2568,9 @@
     couche.innerHTML = '<div class="voile" data-act="fermervoile"><div class="panneau" role="dialog">' +
       '<button class="fermer" data-act="fermer" aria-label="Fermer">✕</button>' + html + '</div></div>';
   }
-  function fermerPanneau() { couche.innerHTML = ''; if (apercu) quiz = null; apercu = null; document.documentElement.classList.remove('panneau-ouvert'); }
-  function afficherApercu() {
-    const ong = (v, lib) => '<button class="puce' + (espaceVue === v ? ' actif' : '') + '" data-act="evue" data-v="' + v + '">' + lib + '</button>';
-    const D = apercu; couche.innerHTML = '';
-    ouvrirPanneau('<h2>👁 Ce que voit ' + esc(D.jsp.prenom) + '</h2><div class="filtres">' + ong('accueil', 'Accueil') + ong('livret', 'Livret') + ong('cours', 'Cours') + ong('reviser', 'Réviser') + ong('carnet', 'Carnet') + ong('moi', 'Moi') + '</div>' +
-      '<p class="petit">Lecture seule : tu peux essayer les quiz, rien n\'est enregistré.</p><div class="apercu-espace">' + contenuEspace(D) + '</div>');
-    apercu = D;
-  }
+  function fermerPanneau() { couche.innerHTML = ''; document.documentElement.classList.remove('panneau-ouvert'); }
+  /** v1.16 : la vue d'un JSP prend tout l'écran, comme « Voir comme » pour un encadrant (bandeau violet, « Quitter »). */
+  function afficherApercu() { couche.innerHTML = ''; document.documentElement.classList.remove('panneau-ouvert'); rendre(); window.scrollTo(0, 0); }
   function trouverCours(n, cle) { return coursAffiches().find(c => (n && c.n === Number(n)) || (cle && c.cle === cle)); }
 
   function ouvrirDetail(n, cle) {
@@ -2734,7 +2840,12 @@
           const x = (S.data.utilisateurs || []).find(y => y.id === id); if (!x) break;
           const actif = f.actif.checked;
           if (x.actif && !actif && !confirm('Désactiver l\'accès de ' + x.nom + ' ? La personne ne pourra plus se connecter.')) break;
-          const fonctions = {}; FONCTIONS.forEach(([k]) => { const sl = f.elements['fonc-' + k]; if (sl && sl.value) fonctions[k] = sl.value === 'oui'; });
+          const fonctions = {}; let pbF = '';
+          FONCTIONS.forEach(([k, lib]) => { const sl = f.elements['fonc-' + k]; if (!sl || !sl.value) return;
+            const niv = [...f.querySelectorAll('[name="foncniv-' + k + '"]:checked')].map(y => y.value);
+            if (sl.value !== 'N' && FONC_NIV.indexOf(k) >= 0 && !niv.length) pbF = pbF || 'Fonction « ' + lib + ' » : coche au moins un niveau (ou choisis Non).';
+            fonctions[k] = { m: sl.value, niv: FONC_NIV.indexOf(k) >= 0 && sl.value !== 'N' ? niv : [] }; });
+          if (pbF) { err(pbF); break; }
           fermerPanneau(); ajouterOp('user.modifier', Object.assign({ id: id, email: email, roles: roles, niveaux: niveaux, actif: actif, mails: f.mails.checked }, f.elements['fonc-memos'] ? { fonctions: fonctions } : {}), 'Modification de ' + x.nom);
         }
         break;
@@ -2821,6 +2932,7 @@
       case 'lcell': {
         const niv = el.getAttribute('data-niv'), jid = el.getAttribute('data-jid'), iid = el.getAttribute('data-iid');
         if (!o.l || !o.l[niv]) break;
+        if (!droitLivret(S.soiree.date, niv)) { toast('Livret ' + niv + ' en lecture seule pour toi.'); break; }
         if (lvMode === 'obs') { panneauObs(o, niv, jid, iid); break; }
         const c = o.l[niv].cells[jid + '|' + iid], cur = c ? c.res : '';
         changerCellule(o, niv, jid, iid, cur === '' ? 'A' : cur === 'A' ? 'EVA' : cur === 'EVA' ? 'NA' : '');
@@ -2875,6 +2987,7 @@
       case 'cnouveau': panneauCarnet(''); break;
       /* v1.15 : Espace JSP */
       case 'enotifs': panneauNotifsEspace(); break;
+      case 'apercujfin': apercu = null; quiz = null; qsJ = null; rendre(); window.scrollTo(0, 0); break;
       case 'enotif': { marquerNotifsEspace(el.getAttribute('data-k')); fermerPanneau(); const v = el.getAttribute('data-v');
         if (v === 'fiches' || v === 'suivi') { espaceVue = 'reviser'; revVue = v; } else espaceVue = v || 'accueil';
         quiz = null; qsJ = null; rendre(); window.scrollTo(0, 0); break; }
@@ -3194,6 +3307,49 @@
       }
       case 'apctous': apcTous = el.getAttribute('data-v') === '1'; rendre(); break;
       case 'apcouvrir': ouvrirApc(el.getAttribute('data-id')); break;
+      case 'qenouveau': { const nv = mesNiveauxQE(); if (!nv.length) break; qeEdit = { niv: nv[0], theme: '', ancienTheme: '', questions: [{ q: '', rep: ['', '', '', ''], bon: 0, expl: '', img: '', actif: true }] }; panneauQE(); break; }
+      case 'qemodif': { const niv = el.getAttribute('data-niv'), th = el.getAttribute('data-th'), l = (S.dataE.quizEdition || []).filter(q => q.niv === niv && q.theme === th);
+        if (!l.length) { toast('Ce quiz n\'est pas modifiable par toi.', true); break; }
+        qeEdit = { niv: niv, theme: th, ancienTheme: th, questions: l.map(q => ({ id: q.id, q: q.q, rep: q.rep.concat(['', '', '', '']).slice(0, 4), bon: q.bon, expl: q.expl, img: q.img, actif: q.actif })) }; panneauQE(); break; }
+      case 'qeajq': lireQE(); if (qeEdit.questions.length >= 60) { toast('60 questions au maximum.', true); break; } qeEdit.questions.push({ q: '', rep: ['', '', '', ''], bon: 0, expl: '', img: '', actif: true }); panneauQE();
+        { const t = document.querySelectorAll('#fQE textarea'); if (t.length) t[t.length - 1].focus(); } break;
+      case 'qesupq': lireQE(); qeEdit.questions.splice(Number(el.getAttribute('data-i')), 1); panneauQE(); break;
+      case 'qeimgsuppr': lireQE(); { const x = qeEdit.questions[Number(el.getAttribute('data-i'))]; x.img = ''; delete x.imgData; } panneauQE(); break;
+      case 'qesuppr': { if (!qeEdit || !qeEdit.ancienTheme || !confirm('Supprimer le quiz « ' + qeEdit.ancienTheme + ' » et toutes ses questions ?')) break;
+        fermerPanneau(); S.dataE.quizEdition = (S.dataE.quizEdition || []).filter(q => !(q.niv === qeEdit.niv && q.theme === qeEdit.ancienTheme));
+        ajouterOp('quiz.enregistrer', { niv: qeEdit.niv, theme: qeEdit.ancienTheme, ancienTheme: qeEdit.ancienTheme, supprimer: true }, 'Suppression du quiz « ' + qeEdit.ancienTheme + ' »', 'eval'); qeEdit = null; break; }
+      case 'qeok': {
+        lireQE(); const Z = qeEdit, e = document.getElementById('errQE'), err = m => { e.textContent = m; e.style.display = 'block'; e.scrollIntoView({ block: 'center' }); };
+        if (!Z.theme.trim()) { err('Donne un thème au quiz (de préférence celui du planning).'); break; }
+        const qs = []; let pb = '';
+        Z.questions.forEach((x, i) => {
+          if (pb) return;
+          const ch = [], idx = {}; x.rep.forEach((c, k) => { if (c.trim()) { idx[k] = ch.length; ch.push(c.trim()); } });
+          if (!x.q.trim() && !ch.length && !x.id) return;
+          if (!x.q.trim()) pb = 'Question ' + (i + 1) + ' : écris la question.';
+          else if (ch.length < 2) pb = 'Question ' + (i + 1) + ' : il faut au moins 2 réponses.';
+          else if (idx[x.bon] === undefined) pb = 'Question ' + (i + 1) + ' : coche la bonne réponse (devant une réponse remplie).';
+          else qs.push(Object.assign({ id: x.id || undefined, q: x.q.trim(), rep: ch, bon: idx[x.bon], expl: x.expl.trim(), img: x.img || '', actif: x.actif !== false }, x.imgData ? { imgData: x.imgData } : {}));
+        });
+        if (pb) { err(pb); break; }
+        if (!qs.length) { err('Ajoute au moins une question.'); break; }
+        fermerPanneau();
+        ajouterOp('quiz.enregistrer', { niv: Z.niv, theme: Z.theme.trim(), ancienTheme: Z.ancienTheme || '', questions: qs }, 'Quiz d\'entraînement « ' + Z.theme.trim() + ' »', 'eval');
+        qeEdit = null; break;
+      }
+      case 'apcnouveau': apcNv = null; panneauNouvelApc(); break;
+      case 'apcntype': lireApcN(); apcNv.type = el.getAttribute('data-v'); panneauNouvelApc(); break;
+      case 'apcnok': {
+        const f = document.getElementById('fApcN'), v = k => (f.elements[k] ? f.elements[k].value : '').trim(), e = document.getElementById('errApcN'), err = m => { e.textContent = m; e.style.display = 'block'; };
+        const jids = [...f.querySelectorAll('[name=jid]:checked')].map(x => x.value);
+        if (!jids.length) { err('Coche au moins un JSP.'); break; }
+        if (apcNv.type === 'livret' && !v('iid')) { err('Choisis la ligne du livret (ou « Sujet libre »).'); break; }
+        if (apcNv.type === 'libre' && !v('sujet')) { err('Écris le sujet de l\'APC.'); break; }
+        fermerPanneau();
+        ajouterOp('apc.creer', { niveau: apcNv.niv, jids: jids, iid: apcNv.type === 'livret' ? v('iid') : '', sujet: apcNv.type === 'libre' ? v('sujet') : '', prevu: v('prevu'), enc: v('enc'), obj: v('obj'), note: v('note') },
+          'Nouvel APC ' + apcNv.niv + ' (' + jids.length + ' JSP)', 'eval');
+        break;
+      }
       case 'apcenreg': {
         const f = document.getElementById('fApc'), id = el.getAttribute('data-id'), l = S.dataE.apc.filter(a => a.id === id), res = {};
         l.forEach(x => { const r = f.querySelector('[name="res-' + x.jid + '"]:checked'); res[x.jid] = { res: r ? r.value : '', obs: (f.querySelector('[name="obs-' + x.jid + '"]').value || '').trim(), annule: f.querySelector('[name="annule-' + x.jid + '"]').checked }; });
@@ -3241,6 +3397,11 @@
       }
       case 'passage': passage[el.getAttribute('data-jid')] = el.value; rendre(); break;
       case 'jspretires': jspRetires = el.checked; rendre(); break;
+      case 'qeniv': lireQE(); qeEdit.niv = el.value; panneauQE(); break;
+      case 'qeimg': { const i = Number(el.getAttribute('data-i')), f = el.files && el.files[0]; if (!f || !qeEdit) break; lireQE();
+        reduireImage(f).then(d => { if (d.length > 2.5e6) { toast('Photo trop lourde, choisis-en une plus petite.', true); return; } qeEdit.questions[i].imgData = d; panneauQE(); }, x => toast(x.message, true)); break; }
+      case 'apcnniv': lireApcN(); apcNv.f.jids = []; apcNv.niv = el.value; panneauNouvelApc(); break;
+      case 'foncmode': { const b = el.closest('.fonc'), n = b && b.querySelector('.fonc-niv'); if (n) n.hidden = !el.value || el.value === 'N'; break; }
       case 'ccours': { document.querySelectorAll('#fCar .c-autre').forEach(x => x.style.display = el.value === 'autre' ? '' : 'none'); const q = document.getElementById('carQ'); if (q && S.espace) q.innerHTML = questionsCarnet(S.espace, el.value); break; }
       case 'hcat': { const f = document.getElementById('fHab'); document.getElementById('hArt').innerHTML = habOptArt(el.value); habMajEx(); break; }
       case 'hart': habMajEx(); break;
