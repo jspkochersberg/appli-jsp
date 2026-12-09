@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.16 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.17 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -68,8 +68,8 @@
   }
   const ICO_TOURNE = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
   /** Bandeau rouge : titre à gauche, icône de chargement et logo de la section à droite. */
-  function entete(titre, sous, extra) {
-    return '<header class="entete"><div class="ent-t"><h1>' + esc(titre) + '</h1><div class="sous">' + esc(sous) + '</div></div>' + (extra || '') +
+  function entete(titre, sous, extra, cls) {
+    return '<header class="entete' + (cls ? ' ' + cls : '') + '"><div class="ent-t"><h1>' + esc(titre) + '</h1><div class="sous">' + esc(sous) + '</div></div>' + (extra || '') +
       '<button class="tourne' + (tourneOn ? ' actif' : '') + '" id="tourne" data-act="actualiser" aria-label="Actualiser" title="Actualiser">' + ICO_TOURNE + '</button>' +
       '<img class="ent-logo" src="icons/logo-connexion.png" alt="JSP UT Truchtersheim"></header>';
   }
@@ -99,6 +99,8 @@
     }
     if (!S.data) return;
     if (rep.cours) S.data.cours = rep.cours;
+    if (rep.leaders) S.data.leaders = rep.leaders;
+    if (op && op.action === 'prep.enregistrer') prepEnregistree(op);
     if (rep.notifs) { S.data.notifs = rep.notifs; S.notifsSuppr = (S.notifsSuppr || []).filter(id => rep.notifs.some(n => n.id === id)); }
     if (rep.delegations) S.data.delegations = rep.delegations;
     if (rep.afaireMasque) S.data.afaireMasque = rep.afaireMasque;
@@ -344,27 +346,30 @@
   /** Modifier. */
   function peutE(f) { const d = fonc(f); return d.m === 'E' && (FONC_NIV.indexOf(f) < 0 || d.niv.length > 0); }
   const nivL = f => peut(f) ? fonc(f).niv : [], nivE = f => peutE(f) ? fonc(f).niv : [];
+  /** v1.17 : le leader d'un cours validé a, ce soir-là et pour ses niveaux, les présences, le livret et la fiche de suivi. */
+  const leadSoirs = () => S.data ? (S.data.cours || []).filter(c => c.statut === ST.VAL && c.leader && c.leader === moi().nom && c.date >= plusJours(auj(), -60)) : [];
+  const leaderCeSoir = (date, niv) => leadSoirs().some(c => c.date === date && cyclesDe(c.tranche).indexOf(niv) >= 0);
   function droitFiche(date, niveau) {
     if (aRole('PEDA')) return true;
     const niv = niveauxDe(niveau);
-    if (niv.length && niv.every(n => nivE('fiche').indexOf(n) >= 0)) return true;
+    if (niv.length && niv.every(n => nivE('fiche').indexOf(n) >= 0 || leaderCeSoir(date, n))) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Fiche') >= 0 && niv.every(n => g.niveaux.indexOf(n) >= 0));
   }
   function droitPres(date, niv) {
     if (aRole('PEDA')) return true;
-    if (nivE('presences').indexOf(niv) >= 0) return true;
+    if (nivE('presences').indexOf(niv) >= 0 || leaderCeSoir(date, niv)) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Présences') >= 0 && g.niveaux.indexOf(niv) >= 0);
   }
   function droitLivret(date, niv) {
     if (aRole('PEDA')) return true;
-    if (nivE('livret').indexOf(niv) >= 0) return true;
+    if (nivE('livret').indexOf(niv) >= 0 || leaderCeSoir(date, niv)) return true;
     return mesDeleg().some(g => g.date === date && g.droits.indexOf('Livret') >= 0 && g.niveaux.indexOf(niv) >= 0);
   }
   const niveauxSuivis = () => (S.dataE && S.dataE.droitsLivret ? S.dataE.droitsLivret.niveaux : []);
   const lecturePres = (date, niv) => droitPres(date, niv) || nivL('presences').indexOf(niv) >= 0;
   const lectureLivret = (date, niv) => droitLivret(date, niv) || nivL('livret').indexOf(niv) >= 0;
   /** La soirée sert à quelque chose : saisir ou voir présences / livret, remplir la fiche, ou consulter les fiches archivées. */
-  const saisieSoiree = () => aRole('PEDA') || nivL('presences').length > 0 || nivL('livret').length > 0 || nivE('fiche').length > 0 || mesDeleg().length > 0;
+  const saisieSoiree = () => aRole('PEDA') || nivL('presences').length > 0 || nivL('livret').length > 0 || nivE('fiche').length > 0 || mesDeleg().length > 0 || leadSoirs().length > 0;
   const droitSoiree = () => (apiOk('fiche') || apiOk('eval')) && (saisieSoiree() || peut('fiche'));
 
   /** Cours du serveur + modifications pas encore envoyées (affichées comme « envoi en attente »). */
@@ -396,17 +401,19 @@
   function rendre() {
     renduEnAttente = false;
     if (apercu && S.code && S.data && S.mode !== 'jsp') return rendreEspace();
-    if (syncApresAuto && vue !== 'soiree' && !enCours && S.code) { syncApresAuto = 0; setTimeout(() => { if (!S.outbox.length) synchroniser(); }, 0); }
+    if (syncApresAuto && vue !== 'soiree' && !(S.espaceEnc === 'mescours' && S.mcOuvert) && !enCours && S.code) { syncApresAuto = 0; setTimeout(() => { if (!S.outbox.length) synchroniser(); }, 0); }
     if (S.code && S.mode === 'jsp' && S.espace) return rendreEspace();
     if (!S.code || !S.data) return rendreConnexion();
+    if (S.espaceEnc === 'mescours' && !apercuU) { rendreMesCours(); verifNouv(); return; }
+    clearInterval(mcTimer); mcTimer = null;
     const d = S.data, dr = d.droits;
     if (!d.delegations) d.delegations = [];
-    const nbVal = dr.valider ? coursAffiches().filter(c => c.statut === ST.ATT).length : 0;
+    const nbVal = (dr.valider ? coursAffiches().filter(c => c.statut === ST.ATT).length : 0) + nbLeadersUrgents();
     const nbNotif = notifsVisibles().filter(n => !n.lu).length;
     if (vue === 'soiree' && !droitSoiree()) vue = 'planning';
     if (vue === 'jsp' && !niveauxSuivis().length && !ongletJspSansNiveau()) vue = 'planning';
     let contenu = '';
-    if (vue === 'valider' && dr.valider) contenu = vueValider();
+    if (vue === 'valider' && (dr.valider || aRole('PEDA'))) contenu = vueValider();
     else if (vue === 'notifs' || vue === 'accueil') { vue = 'accueil'; contenu = vueAccueil(); }
     else if (vue === 'profil') contenu = vueProfil();
     else if (vue === 'soiree') contenu = vueSoiree();
@@ -416,18 +423,19 @@
       '</span>' + lib + (n ? '<span class="pastille">' + n + '</span>' : '') + '</button>';
     const y = window.scrollY;
     app.innerHTML =
-      '<div class="haut" id="haut">' + entete(d.section || 'Gestion section JSP', d.user.nom) +
+      '<div class="haut" id="haut">' + entete(d.section || 'Gestion section JSP', d.user.nom, basculeEnc()) +
       (apercuU ? '<div class="bandeau-apercu"><span>👁 Vue de <b>' + esc(apercuU.nom) + '</b> · ' + esc(rolesTexte(moi().roles)) + (moi().niveaux.length ? ' ' + esc(moi().niveaux.join(', ')) : '') + ' · lecture seule</span><button class="btn" data-act="apercufin">Quitter</button></div>' : '') +
       '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main class="' + (vue === 'soiree' || vue === 'jsp' ? 'large' : '') + '">' + contenu + '</main>' +
       (vue === 'planning' && dr.proposer ? '<button class="fab" data-act="nouveau">＋ Cours</button>' : '') +
       '<nav class="nav">' + onglet('planning', '📅', 'Planning') + (droitSoiree() ? onglet('soiree', '📝', 'Soirée') : '') +
       (niveauxSuivis().length || ongletJspSansNiveau() ? onglet('jsp', '🎓', 'JSP', S.dataE && S.dataE.apc ? S.dataE.apc.filter(a => a.statut === 'À planifier').map(a => a.id).filter((x, i, l) => l.indexOf(x) === i).length : 0) : '') +
-      (dr.valider ? onglet('valider', '✅', 'À valider', nbVal) : '') +
+      (dr.valider || aRole('PEDA') ? onglet('valider', '✅', 'À valider', nbVal) : '') +
       onglet('accueil', '🏠', 'Accueil', nbNotif + nbAFaire()) + onglet('profil', '👤', 'Profil') + '</nav>';
     window.scrollTo(0, y);
     majEtat(); majHaut();
     if (vue === 'soiree') majCalculs();
+    verifNouv();
   }
   /** Hauteur du bloc fixe (titre + bandeau) : sert à coller le mois juste en dessous. */
   function majHaut() { const h = document.getElementById('haut'); if (h) document.documentElement.style.setProperty('--hautH', h.offsetHeight + 'px'); }
@@ -464,6 +472,8 @@
       (c.jspJour ? '<div class="meta">🎖️ JSP du jour : ' + esc(c.jspJour) + '</div>' : '') + '</div>';
     if (avecCase) return '<div class="carte selection"><input type="checkbox" data-act="sel" data-n="' + c.n + '"' + (selection.has(c.n) ? ' checked' : '') +
       ' aria-label="Sélectionner le cours n° ' + c.n + '"><button class="ouvrir" data-act="detail" data-n="' + c.n + '">' + corps + '</button></div>';
+    const z = zoneLeader(c);
+    if (z) return '<div class="carte-l"><button class="carte" data-act="detail" ' + id + '>' + corps + '</button>' + z + '</div>';
     return '<button class="carte" data-act="detail" ' + id + '>' + corps + '</button>';
   }
 
@@ -485,25 +495,30 @@
     if (!d.droits.proposer && !d.droits.voirTout) cours = cours.filter(c => c.statut === ST.VAL);
     if (f.niveau !== 'Tous') cours = cours.filter(c => cyclesDe(c.tranche).indexOf(f.niveau) >= 0);
     if (f.mes) cours = cours.filter(c => [c.leader, c.enc2, c.enc3].indexOf(nom) >= 0);
-    if (f.periode === 'avenir') cours = cours.filter(c => c.date >= today);
-    if (f.periode === 'passes') cours = cours.filter(c => c.date < today);
+    const nbCh = S.data.leaders ? coursAffiches().filter(c => chercheLeader(c) && (f.niveau === 'Tous' || cyclesDe(c.tranche).indexOf(f.niveau) >= 0)).length : 0;
+    if (f.cherche && S.data.leaders) cours = cours.filter(chercheLeader);
+    else if (f.periode === 'avenir') cours = cours.filter(c => c.date >= today);
+    else if (f.periode === 'passes') cours = cours.filter(c => c.date < today);
     const puce = (k, v, lib) => '<button class="puce' + (f[k] === v ? ' actif' : '') + '" data-act="filtre" data-k="' + k + '" data-v="' + v + '">' + lib + '</button>';
     const durees = d.cours.filter(c => c.duree == null);
     const gD = !aRole('PEDA') && prochaineDeleg();
     return (gD ? '<div class="bandeau-deleg">🤝 <b>Délégation</b> pour le ' + esc(dateLongue(gD.date)) + ' · ' + esc(gD.niveaux.join(', ')) + ' : ' + esc(libDroits(gD)) +
       '. <button class="btn lien" data-act="ouvrirdeleg">Ouvrir la soirée</button></div>' : '') +
       (durees.length && d.droits.proposer ? '<div class="alerte rouge">⚠️ Durée illisible à corriger dans le Sheet : cours n° ' + durees.map(c => c.n + ' (' + esc(c.dureeInvalide) + ')').join(', ') + '.</div>' : '') +
-      '<div class="filtres">' + puce('periode', 'avenir', 'À venir') + puce('periode', 'passes', 'Passés') + puce('periode', 'tout', 'Tout') +
+      '<div class="filtres">' + (S.data.leaders ? '<button class="puce' + (f.cherche ? ' actif' : '') + '" data-act="cherche">🙋 Cherche un leader' + (nbCh ? ' <span class="compte">' + nbCh + '</span>' : '') + '</button>' : '') +
+      ['avenir', 'passes', 'tout'].map((v, i) => '<button class="puce' + (f.periode === v && !f.cherche ? ' actif' : '') + '" data-act="filtre" data-k="periode" data-v="' + v + '">' + ['À venir', 'Passés', 'Tout'][i] + '</button>').join('') +
       '<button class="puce' + (f.mes ? ' actif' : '') + '" data-act="mes">Mes cours</button><button class="puce" data-act="pdfmois">📄 PDF du mois</button></div>' +
       '<div class="filtres">' + ['Tous', 'JSP1', 'JSP2', 'JSP3', 'JSP4'].map(n => puce('niveau', n, n === 'Tous' ? 'Tous niveaux' : n)).join('') + '</div>' +
-      (listeParMois(cours, false, f.periode === 'passes') || '<div class="vide">Aucun cours pour ces filtres.</div>');
+      (listeParMois(cours, false, f.periode === 'passes' && !f.cherche) || '<div class="vide">' + (f.cherche ? '🎉 Tous les cours à venir ont un leader.' : 'Aucun cours pour ces filtres.') + '</div>');
   }
 
   function vueValider() {
     const cours = coursAffiches().filter(c => c.statut === ST.ATT && c.n && !c.envoi);
     [...selection].forEach(n => { if (!cours.some(c => c.n === n)) selection.delete(n); });
-    if (!cours.length) return '<div class="vide">✅ Rien à valider.</div>';
-    return '<div class="btns" style="margin-top:0"><button class="btn contour" data-act="toutsel">' + (selection.size === cours.length ? 'Tout désélectionner' : 'Tout sélectionner') + '</button></div>' +
+    const lead = blocLeadersADesigner();
+    if (!S.data.droits.valider) return lead;
+    if (!cours.length) return lead + '<div class="vide">✅ Aucun cours à valider.</div>';
+    return lead + '<div class="btns" style="margin-top:0"><button class="btn contour" data-act="toutsel">' + (selection.size === cours.length ? 'Tout désélectionner' : 'Tout sélectionner') + '</button></div>' +
       listeParMois(cours, true) +
       '<div class="btns"><button class="btn vert" data-act="validersel"' + (selection.size ? '' : ' disabled') + '>Valider (' + selection.size + ')</button>' +
       '<button class="btn contour" data-act="revoirsel"' + (selection.size ? '' : ' disabled') + '>À revoir…</button></div>' +
@@ -518,6 +533,8 @@
     if (n.type === 'a-revoir') return nums.length > 0 && nums.every(k => statutDe(k) !== ST.REV);
     if (n.type === 'delegation') { const m = String(n.texte).match(/(\d{2})\/(\d{2})\/(\d{4})/); return !!m && m[3] + '-' + m[2] + '-' + m[1] < auj(); }
     if (n.type === 'apc') { const m = String(n.texte).match(/(APC-[\w-]+)/), l = m && S.dataE && S.dataE.apc ? S.dataE.apc.filter(a => a.id === m[1]) : null; return !!(l && l.length && l.every(a => APC_OUVERTS.indexOf(a.statut) < 0)); }
+    if (n.type === 'leader-relance' || (n.type === 'leader' && /désigner|à valider/.test(n.texte))) { const c = cours.find(x => x.n === Number(n.n)); return !c || !chercheLeader(c); }
+    if (n.type === 'prep') { const c = cours.find(x => x.n === Number(n.n)); return !c || c.date < auj(); }
     if (n.type === 'habillement') { const L = habOk() ? S.dataH.echanges : S.dataE && S.dataE.echanges && S.dataE.echanges.liste, x = L && L.find(e => e.n === String(n.n)); return !!(x && x.archive); }
     return false;
   }
@@ -554,7 +571,7 @@
       '<div class="alerte rouge"><b>' + esc(r.libelle) + '</b><br>' + esc(r.erreur) + '<br>' +
       (r.op.action === 'cours.enregistrer' ? '<button class="btn lien" data-act="reprendre" data-i="' + i + '">Reprendre la saisie</button> · ' : '') +
       '<button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer</button></div>').join('') + '</div>' : '';
-    return blocAide() + '<div class="bloc"><h3>' + esc(u.nom) + '</h3><div class="petit">' + u.roles.map(r => roles[r]).filter(Boolean).reverse().join(' · ') +
+    return blocAide() + '<div class="btns" style="margin:0 0 12px"><button class="btn contour" data-act="nouveautes">✨ Nouveautés de la version ' + NOUV_V + '</button></div>' + blocApparence() + blocLeadersProfil() + '<div class="bloc"><h3>' + esc(u.nom) + '</h3><div class="petit">' + u.roles.map(r => roles[r]).filter(Boolean).reverse().join(' · ') +
       (u.niveaux.length ? ' (' + u.niveaux.join(', ') + ')' : '') + '</div><div class="petit">' + esc(u.email || 'Pas d\'e-mail enregistré') + '</div>' +
       '<button class="btn lien" data-act="monmail">' + (u.email ? 'Modifier mon e-mail' : 'Ajouter mon e-mail') + '</button> · ' +
       '<button class="btn lien" data-act="moncode">🔑 Changer mon code d\'accès</button></div>' +
@@ -702,6 +719,7 @@
   function bandeauDeleg(o) {
     if (aRole('PEDA')) return '';
     const g = mesDeleg().find(x => x.date === S.soiree.date && niveauxDe(o.niveau).some(n => x.niveaux.indexOf(n) >= 0));
+    if (!g && niveauxDe(o.niveau).some(n => leaderCeSoir(S.soiree.date, n))) return '<div class="bandeau-deleg">🎯 <b>Leader du cours</b> du ' + esc(dateLongue(S.soiree.date)) + '<br><span>Comme leader, tu as ce soir les présences, le livret et la fiche de suivi de ce cours.</span></div>';
     return g ? '<div class="bandeau-deleg">🤝 <b>Délégation</b> du responsable pédagogique pour le ' + esc(dateLongue(g.date)) + ' · ' + esc(g.niveaux.join(', ')) +
       '<br><span>Tu remplis : ' + esc(libDroits(g)) + '.</span></div>' : '';
   }
@@ -790,9 +808,15 @@
       cours.forEach(c => S.dataF.programme.filter(p => p.intitule === c.theme && lv.indexOf(p.cycle) >= 0).forEach(p => { if (seqs.indexOf(p.lib) < 0) seqs.push(p.lib); }));
       seqs.slice(0, 4).forEach((s, i) => f.sequences[i] = s);
     }
+    // v1.17 : le déroulé et le matériel préparés dans « Mes cours » remplissent la fiche
+    const preps = S.data ? prepPourFiche(date, niveau) : [], ps = [], ld = leaderDuCoursDate(date, niveau);
+    preps.forEach(p => (p.sequences || []).forEach(q => { if (q.titre && ps.indexOf(q.titre) < 0) ps.push(q.titre); }));
+    if (ps.length) { f.sequences = ['', '', '', '']; ps.slice(0, 4).forEach((t, i) => f.sequences[i] = t); }
+    preps.forEach(p => (p.materiel || []).forEach(m => { if (m.lib && f.materiel.length < MAX_MAT && !f.materiel.some(x => x.des === m.lib)) f.materiel.push({ ref: '', veh: m.lieu || '', des: m.lib, operationnel: 'Oui', etat: 'Conforme', rearmement: 'OK', respAcquisition: ld, respRearmement: ld, remarques: '' }); }));
     return f;
   }
 
+  function leaderDuCoursDate(date, niveau) { const lv = niveauxDe(niveau), c = (S.data && S.data.cours || []).find(x => x.date === date && x.statut === ST.VAL && x.leader && cyclesDe(x.tranche).some(y => lv.indexOf(y) >= 0)); return c ? c.leader : ''; }
   /** Leader du cours : celui coché dans la fiche, sinon celui prévu au planning ce jour-là pour ce niveau. */
   function leaderDuCours(o) {
     const coche = Object.keys(o.f.encadrants).find(n => o.f.encadrants[n].leader);
@@ -829,7 +853,7 @@
     majEtatsAuto();
   }
   /** Envoie tout de suite ce qui attend son délai (on quitte l'écran, on change de soirée, l'appli passe en arrière-plan). */
-  function viderAuto() { Object.keys(minAuto).forEach(k => { clearTimeout(minAuto[k]); delete minAuto[k]; const x = k.split('|'); envoiAuto(x[0], x[1], x[2] || ''); }); }
+  function viderAuto() { Object.keys(minAuto).forEach(k => { clearTimeout(minAuto[k]); delete minAuto[k]; const x = k.split('|'); if (x[0] === 'prep') prepEnvoyer(Number(x[1])); else envoiAuto(x[0], x[1], x[2] || ''); }); }
   function envoiAuto(type, oid, niv) {
     if (apercuU) return;
     const o = ongletParId(oid); if (!o) return;
@@ -1722,7 +1746,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.9.0', fiche: '1.6.0', eval: '1.10.0', hab: '1.3.0' };
+  const VERSIONS_API = { planning: '1.10.0', fiche: '1.7.0', eval: '1.11.0', hab: '1.3.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -1783,7 +1807,14 @@
     // Mes prochains cours comme leader
     const fin = new Date(Date.now() + 14 * 864e5), dFin = fin.getFullYear() + '-' + pad(fin.getMonth() + 1) + '-' + pad(fin.getDate());
     (d.cours || []).filter(c => c.statut === ST.VAL && c.leader === moi().nom && c.date >= a && c.date <= dFin).sort((x, y) => x.date.localeCompare(y.date))
-      .forEach(c => add('info', '📅', 'Tu es leader le ' + dateLongue(c.date) + ' : ' + c.theme + ' (' + c.tranche + ').', 'detail', { n: c.n }));
+      .forEach(c => { const pr = prepDe(c.n), dem = LD().prepMode === 'demandee' && joursAvant(c.date) <= 7 && !(pr && Object.values(partiesDe(pr.prep)).some(Boolean));
+        add(dem ? 'orange' : 'info', '📅', 'Tu es leader le ' + dateLongue(c.date) + ' : ' + c.theme + ' (' + c.tranche + ').' + (dem ? ' Préparation demandée : à faire dans « Mes cours ».' : ' À préparer dans « Mes cours » si tu veux.'), 'mcprep', { n: c.n }); });
+    // v1.17 : relances « leader recherché » reçues, tant que le cours cherche un leader et que je ne me suis pas positionné(e)
+    notifsVisibles().filter(x => x.type === 'leader-relance').forEach(x => { const c = coursAffiches().find(y => y.n === Number(x.n)); if (c && chercheLeader(c) && !monChoix(c.n)) add('orange', '🙋', 'Leader recherché : ' + c.theme + ' (' + c.tranche + ', ' + dateLongue(c.date) + '). Positionne-toi si ce thème te plaît.', 'detail', { n: c.n }); });
+    if (peda && S.data.leaders) {
+      const nb = nbLeadersUrgents(); if (nb) add('orange', '🎯', nb + ' cours : leader à désigner (candidats ou pas de leader par défaut).', 'vue', { v: 'valider' });
+      if (LD().prepMode === 'demandee') { const np = (d.cours || []).filter(c => c.statut === ST.VAL && c.leader && c.date >= a && joursAvant(c.date) <= 7 && !(prepEntree(c.n) && Object.values(prepEntree(c.n).parties || {}).some(Boolean))).length; if (np) add('info', '📋', np + ' cours de la semaine pas encore préparé(s) dans « Mes cours ».', 'mcutil'); }
+    }
     return l;
   }
   const RANG = { rouge: 0, violet: 1, orange: 2, info: 3 };
@@ -2476,8 +2507,8 @@
 
   function espaceMoi(D) {
     const att = S.outbox.length && !lectureSeule() ? '<div class="alerte">⏳ ' + S.outbox.length + ' envoi(s) en attente : ils partiront dès qu\'il y aura du réseau.</div>' : '';
-    return att + blocTenue(D) + '<div class="bloc"><h3>' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</h3><p class="petit">Tes résultats viennent du livret tenu par tes encadrants. Une question, une erreur ? Parles-en à ton responsable de niveau.</p>' +
-      '<p class="petit">Ce code est personnel : ne le donne qu\'à ta famille.</p>' + (lectureSeule() ? '' : '<div class="btns"><button class="btn contour" data-act="ecode">🔑 Changer mon code</button></div><div class="btns"><button class="btn contour" data-act="aide" data-k="jsp">❓ Aide de l\'Espace JSP</button><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div>') + '</div>' +
+    return att + blocTenue(D) + (lectureSeule() ? '' : blocApparence(true)) + '<div class="bloc"><h3>' + esc(D.jsp.prenom) + ' · ' + esc(D.jsp.niveau) + '</h3><p class="petit">Tes résultats viennent du livret tenu par tes encadrants. Une question, une erreur ? Parles-en à ton responsable de niveau.</p>' +
+      '<p class="petit">Ce code est personnel : ne le donne qu\'à ta famille.</p>' + (lectureSeule() ? '' : '<div class="btns"><button class="btn contour" data-act="ecode">🔑 Changer mon code</button></div><div class="btns"><button class="btn contour" data-act="nouveautes">✨ Nouveautés</button><button class="btn contour" data-act="aide" data-k="jsp">❓ Aide de l\'Espace JSP</button><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div>') + '</div>' +
       '<p class="petit" style="text-align:center">Gestion section JSP · version ' + esc(CFG.VERSION || '') + '</p>';
   }
   function contenuEspace(D) {
@@ -2492,7 +2523,7 @@
     const bandeau = apercu ? '<div class="bandeau-apercu"><span>👁 Espace de <b>' + esc(D.jsp.prenom + ' ' + (D.jsp.nom || '')) + '</b> · ' + esc(D.jsp.niveau) + ' · lecture seule (les quiz s\'essaient sans rien enregistrer)</span><button class="btn" data-act="apercujfin">Quitter</button></div>' : '';
     app.innerHTML = '<div class="haut" id="haut">' + entete('Espace JSP', D.jsp.prenom + ' · ' + D.jsp.niveau, cloche) + bandeau + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main>' + contenuEspace(D) + '</main><nav class="nav">' + ong('accueil', '🏠', 'Accueil') + ong('livret', '📘', 'Livret') + ong('cours', '📅', 'Cours') + ong('reviser', '🧠', 'Réviser') + ong('carnet', '✍️', 'Carnet') + ong('moi', '👤', 'Moi') + '</nav>';
-    window.scrollTo(0, y); majEtat(); majHaut();
+    window.scrollTo(0, y); majEtat(); majHaut(); verifNouv();
   }
   function ics(c) {
     const p = c.d.replace(/-/g, ''), [h, mi] = c.h.split(':').map(Number), fin = new Date(2000, 0, 1, h, mi + Math.round(Number(c.du || 2) * 60));
@@ -2563,6 +2594,561 @@
   }
 
   /* ---------- Panneaux (détail, formulaire, commentaire) ---------- */
+
+  /* =====================================================================
+   * v1.17 — APPARENCE (thème sombre / clair / comme le téléphone)
+   * Réglé pour l'appareil (et non pour la personne) : sur la tablette de la section, il vaut pour tous.
+   * ===================================================================== */
+  const CLE_THEME = 'appliJSP.theme';
+  function themeChoisi() { try { return localStorage.getItem(CLE_THEME) || 'sombre'; } catch (e) { return 'sombre'; } }
+  function appliquerTheme() {
+    const c = themeChoisi(), t = c === 'auto' ? (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'clair' : 'sombre') : c;
+    document.documentElement.setAttribute('data-theme', t);
+    const m = document.querySelector('meta[name=theme-color]'); if (m) m.setAttribute('content', t === 'sombre' ? '#991B1B' : '#B91C1C');
+  }
+  appliquerTheme();
+  try { matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (themeChoisi() === 'auto') appliquerTheme(); }); } catch (e) { }
+  function blocApparence(jsp) {
+    const c = themeChoisi(), b = (v, cls, lib) => '<button class="' + (c === v ? 'on' : '') + '" data-act="theme" data-v="' + v + '"><span class="ap-ech ' + cls + '"></span>' + lib + '</button>';
+    return '<div class="bloc"><h3>🎨 Apparence</h3><div class="app-choix">' + b('sombre', 's', 'Sombre') + b('clair', 'c', 'Clair') + b('auto', 'a', 'Comme mon téléphone') + '</div>' +
+      '<p class="petit">Réglé pour cet appareil : le choix reste sur le téléphone ou la tablette, même après une déconnexion.' + (jsp ? '' : ' Sur la tablette de la section, il s\'applique à tous ceux qui s\'y connectent.') + '</p></div>';
+  }
+
+  /* =====================================================================
+   * v1.17 — NOUVEAUTÉS DE LA VERSION (s'ouvre une fois par personne et par version, même sur la tablette partagée)
+   * ===================================================================== */
+  const NOUV_V = '1.17', CLE_NOUV = 'appliJSP.nouveautes';
+  let nouvMontre = false;
+  function nouvQui() { return S.mode === 'jsp' ? (S.espace && S.espace.jsp ? 'j' + (S.espace.jsp.id || S.espace.jsp.prenom) : '') : (S.data && S.data.user ? 'u' + S.data.user.id : ''); }
+  function nouvLu() { try { return JSON.parse(localStorage.getItem(CLE_NOUV) || '{}'); } catch (e) { return {}; } }
+  function verifNouv() {
+    if (nouvMontre || apercuU || apercu || !S.code || couche.innerHTML) return;
+    const q = nouvQui(); if (!q) return;
+    const l = nouvLu(); if (l[q] === NOUV_V || l['*'] === NOUV_V) { nouvMontre = true; return; }
+    nouvMontre = true; l[q] = NOUV_V; try { localStorage.setItem(CLE_NOUV, JSON.stringify(l)); } catch (e) { }
+    setTimeout(() => { if (!couche.innerHTML) voirNouveautes(); }, 400);
+  }
+  function voirNouveautes() {
+    const jsp = S.mode === 'jsp', peda = !jsp && aRole('PEDA');
+    const it = (ic, t, d) => '<div class="nv-i"><span class="nv-ic">' + ic + '</span><div><b>' + t + '</b><div class="petit">' + d + '</div></div></div>';
+    const l = jsp ? [
+      it('🌙', 'Un thème sombre, plus doux pour les yeux', 'L\'appli passe en sombre. Tu peux revenir au clair, ou suivre le réglage de ton téléphone, dans <b>Moi ▸ Apparence</b>.'),
+      it('👀', 'Des cartes mieux délimitées', 'Les encadrés ressortent mieux, et les icônes du bas sont plus douces.')
+    ] : [
+      it('🌙', 'Thème sombre', 'Moins de blanc, des encadrés qui ressortent mieux. Réglage dans <b>Profil ▸ Apparence</b> : Sombre, Clair ou Comme mon téléphone.'),
+      it('🙋', 'Se positionner comme leader de cours', 'Dans le <b>Planning</b>, le filtre « Cherche un leader » montre les cours sans leader. Touche <b>« Je prends le leader de cours »</b> ou <b>« J\'assiste si besoin »</b>. Le responsable pédagogique valide.'),
+      it('📋', 'L\'espace « Mes cours »', 'En haut de l\'écran, la bascule <b>Section | Mes cours</b> : prépare tes cours (objectifs, déroulé, matériel, ressources), suis le déroulé le soir en <b>mode cours</b>, puis fais un court <b>bilan</b>. C\'est une aide, à utiliser selon tes besoins.'),
+      it('🎯', 'Le soir de ton cours', 'Comme leader, tu as automatiquement les présences, le livret et la fiche de suivi de ce cours. Ton déroulé et ton matériel remplissent la fiche de suivi.')
+    ].concat(peda ? [
+      it('✅', 'Leaders à désigner', 'Dans l\'onglet <b>À valider</b> : les candidats de chaque cours, un bouton pour valider, « Désigner… » et « Relancer l\'équipe ».'),
+      it('⚙️', 'Paramètres des leaders et suivi', 'Dans <b>Profil ▸ Leaders de cours</b> : leader par défaut de chaque niveau, délai (J-14), relance automatique, et l\'utilisation de « Mes cours » par l\'équipe.')
+    ] : []);
+    ouvrirPanneau('<h2>✨ Nouveautés de la version ' + NOUV_V + '</h2><p class="petit">Ce qui change pour toi avec cette mise à jour.</p><div class="nv">' + l.join('') + '</div>' +
+      '<div class="btns"><button class="btn principal" data-act="fermer">C\'est parti !</button></div><p class="petit" style="text-align:center">Tu retrouves cette fenêtre dans ' + (jsp ? '« Moi »' : 'Profil') + '.</p>');
+  }
+
+  /* =====================================================================
+   * v1.17 — LEADERS DE COURS
+   * ===================================================================== */
+  const MOISC = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+  const LD = () => (S.data && S.data.leaders) || { cand: [], delai: 14, prepMode: 'facultative', defauts: {} };
+  function chercheLeader(c) { return !!(c && c.n && !c.cle && !c.envoi && c.date && c.date >= auj() && !String(c.leader || '').trim() && (c.statut === ST.VAL || c.statut === ST.ATT)); }
+  const candDe = n => LD().cand.filter(x => x.n === n);
+  const monChoix = n => { const x = LD().cand.find(y => y.n === n && y.nom === moi().nom); return x ? x.choix : ''; };
+  const prenomDe = nom => String(nom || '').trim().split(/\s+/).slice(1).join(' ') || String(nom || '');
+  const initiales = nom => { const p = String(nom || '').trim().split(/\s+/); return ((p[1] || '').charAt(0) + (p[0] || '').charAt(0)).toUpperCase(); };
+  const joursAvant = d => Math.round((dObj(d) - dObj(auj())) / 864e5);
+  const nivPremier = c => cyclesDe(c.tranche).slice().sort()[0];
+  function dateCourte(iso) { const d = dObj(iso); return JOURS[d.getDay()] + ' ' + d.getDate() + ' ' + MOISC[d.getMonth()]; }
+  const Maj = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+  function plusJours(iso, j) { const d = dObj(iso); d.setDate(d.getDate() + j); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function actifsNoms() { return ((S.data.utilisateurs || []).filter(u => u.actif).map(u => u.nom).sort((a, b) => a.localeCompare(b, 'fr'))); }
+  const nbCoursSaison = nom => { const s = saisonDe(auj()); return (S.data.cours || []).filter(c => c.leader === nom && c.statut === ST.VAL && c.date && saisonDe(c.date) === s).length; };
+
+  /** Sous la carte d'un cours sans leader : qui s'est positionné, et les boutons pour se positionner. */
+  function zoneLeader(c) {
+    if (!chercheLeader(c) || apercuU || !S.data.leaders) return '';
+    const l = candDe(c.n), lead = l.filter(x => x.choix === 'LEADER'), app = l.filter(x => x.choix === 'APPUI'), mc = monChoix(c.n), ld = LD(), nom = moi().nom;
+    const qui = x => x.nom === nom ? 'toi' : prenomDe(x.nom);
+    let info;
+    if (l.length) info = (lead.length ? 'Leader : ' + lead.map(qui).join(', ') : 'Personne ne prend encore le leader') + ' · ' + (app.length ? 'en appui : ' + app.map(qui).join(', ') : 'personne n\'assiste encore') +
+      (mc === 'LEADER' ? '. <b>En attente de validation par le responsable pédagogique.</b>' : '.');
+    else {
+      const niv = nivPremier(c), def = (ld.defauts || {})[niv], bas = plusJours(c.date, -ld.delai);
+      info = 'Personne pour l\'instant. ' + (joursAvant(c.date) <= ld.delai ? 'Le responsable pédagogique va désigner quelqu\'un.' : def ? 'Sans candidat le ' + dateCourte(bas) + ' (J-' + ld.delai + ') : ' + esc(prenomDe(def)) + ', leader par défaut des ' + niv + '.' : 'Pas de leader par défaut en ' + niv + ' : le responsable pédagogique désignera quelqu\'un.');
+    }
+    const b = (ch, lib, cls) => '<button class="btn ' + cls + '" data-act="leadpos" data-n="' + c.n + '" data-c="' + ch + '">' + lib + '</button>';
+    let btns = mc === 'LEADER' ? b('APPUI', 'J\'assiste si besoin', 'contour') + b('', 'Me retirer', 'contour')
+      : mc === 'APPUI' ? b('LEADER', 'Prendre le leader', 'principal') + b('', 'Me retirer', 'contour')
+      : b('LEADER', 'Je prends le leader de cours', 'principal') + b('APPUI', 'J\'assiste si besoin', 'contour');
+    if (aRole('PEDA')) btns = '<button class="btn principal" data-act="leadvalider" data-n="' + c.n + '" data-nom="' + esc(nom) + '">Je le prends</button><button class="btn contour" data-act="leaddesigner" data-n="' + c.n + '">Désigner…</button>';
+    return '<div class="lead-z"><div class="ligne-haut"><span class="statut cherche">🙋 Leader à pourvoir</span>' + (mc ? '<span class="statut valide">' + (mc === 'LEADER' ? 'Tu prends le leader' : 'Tu assistes si besoin') + '</span>' : '') + '</div>' +
+      '<div class="meta">' + info + '</div><div class="lead-b">' + btns + '</div></div>';
+  }
+  function positionner(n, choix) {
+    const ld = S.data.leaders; if (!ld) return;
+    const nom = moi().nom; ld.cand = ld.cand.filter(x => !(x.n === n && x.nom === nom));
+    if (choix) ld.cand.push({ n: n, nom: nom, choix: choix, le: new Date().toISOString() });
+    ajouterOp('leader.positionner', { n: n, choix: choix }, choix === 'LEADER' ? 'Je prends le leader du n° ' + n : choix === 'APPUI' ? 'J\'assiste si besoin (n° ' + n + ')' : 'Je me retire du n° ' + n);
+  }
+  function designer(n, nom) {
+    const c = (S.data.cours || []).find(x => x.n === n); if (c) c.leader = nom;
+    if (S.data.leaders) S.data.leaders.cand = S.data.leaders.cand.filter(x => x.n !== n);
+    fermerPanneau();
+    ajouterOp('leader.designer', { n: n, nom: nom }, 'Leader du n° ' + n + ' : ' + nom);
+  }
+  /** Responsable pédagogique : cours à désigner (des candidats, ou bientôt au délai sans leader par défaut). */
+  function leadersADesigner(tous) {
+    const ld = LD();
+    return coursAffiches().filter(chercheLeader).filter(c => tous || candDe(c.n).length || joursAvant(c.date) <= ld.delai + 7)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+  const nbLeadersUrgents = () => aRole('PEDA') && S.data.leaders ? leadersADesigner().filter(c => candDe(c.n).length || joursAvant(c.date) <= LD().delai).length : 0;
+  let leadTous = false;
+  function blocLeadersADesigner() {
+    if (!aRole('PEDA') || !S.data.leaders) return '';
+    const ld = LD(), l = leadersADesigner(leadTous), autres = leadersADesigner(true).length - leadersADesigner(false).length;
+    const carte = c => {
+      const cand = candDe(c.n).sort((a, b) => (a.choix === 'LEADER' ? 0 : 1) - (b.choix === 'LEADER' ? 0 : 1)), nL = cand.filter(x => x.choix === 'LEADER').length, nA = cand.length - nL;
+      const tete = '<div class="ligne-haut"><span class="badge">' + esc(Maj(dateCourte(c.date))) + ' · ' + esc(c.tranche) + '</span><span class="statut ' + (cand.length ? 'attente' : 'revoir') + '">' +
+        (cand.length ? [nL ? nL + ' leader' + (nL > 1 ? 's' : '') : '', nA ? nA + ' en appui' : ''].filter(Boolean).join(' · ') : 'Aucun candidat') + '</span></div><div class="titre"><b>' + esc(c.theme) + '</b></div>';
+      const lignes = cand.map(x => '<div class="cand"><span class="av">' + esc(initiales(x.nom)) + '</span><div class="qui">' + esc(x.nom) + '<small>' + (x.choix === 'LEADER' ? 'prend le leader' : 'assiste si besoin') + ' · ' + nbCoursSaison(x.nom) + ' cours cette saison</small></div>' +
+        '<button class="btn ' + (x.choix === 'LEADER' ? 'vert' : 'contour') + '" data-act="leadvalider" data-n="' + c.n + '" data-nom="' + esc(x.nom) + '">' + (x.choix === 'LEADER' ? 'Valider' : 'Leader') + '</button></div>').join('');
+      const def = (ld.defauts || {})[nivPremier(c)];
+      const vide = cand.length ? '' : '<p class="petit">' + (joursAvant(c.date) <= ld.delai ? 'Déjà dans le délai de J-' + ld.delai + ' : à toi de désigner quelqu\'un.' : def ? 'Sans candidat le ' + dateCourte(plusJours(c.date, -ld.delai)) + ' : ' + esc(def) + ' devient leader par défaut.' : 'Pas de leader par défaut en ' + nivPremier(c) + ' : à toi de désigner quelqu\'un.') + '</p>';
+      return '<div class="bloc">' + tete + lignes + vide + '<div class="lead-b">' + (cand.length ? '' : '<button class="btn principal" data-act="leadvalider" data-n="' + c.n + '" data-nom="' + esc(moi().nom) + '">Je le prends</button>') +
+        '<button class="btn contour" data-act="leaddesigner" data-n="' + c.n + '">Désigner…</button><button class="btn contour" data-act="leadrelance" data-n="' + c.n + '">Relancer l\'équipe</button></div></div>';
+    };
+    const df = ld.params ? NIVX.filter(n => ld.params.defauts[n]).map(n => n + ' ' + prenomDe(ld.params.defauts[n])).join(' · ') : '';
+    return '<h2 class="titre-vue">Leaders à désigner</h2><p class="petit">Réservé au responsable pédagogique · ' + l.length + ' cours' + (leadTous ? ' sans leader' : ' (candidats, ou à moins de ' + (ld.delai + 7) + ' jours)') + '</p>' +
+      (l.length ? l.map(carte).join('') : '<div class="vide">Aucun cours à désigner pour l\'instant.</div>') +
+      (autres > 0 || leadTous ? '<div class="btns"><button class="btn lien" data-act="leadtous">' + (leadTous ? 'Seulement les cours proches ou avec candidats' : 'Voir aussi les ' + autres + ' autre(s) cours sans leader') + '</button></div>' : '') +
+      '<button class="todo info" data-act="leadparams"><span class="todo-ic">⚙️</span><span><b>Paramètres des leaders</b><br><span class="petit">Par défaut : ' + esc(df || 'aucun') + ' · bascule à J-' + ld.delai + (ld.params && ld.params.relanceAuto ? ' · relance automatique' : '') + '</span></span></button>' +
+      '<h2 class="titre-vue" style="margin-top:18px">Cours à valider</h2>';
+  }
+  function panneauDesigner(n) {
+    const c = trouverCours(n); if (!c) return;
+    const cand = candDe(n), noms = actifsNoms();
+    ouvrirPanneau('<h2>Désigner le leader</h2><div class="petit">' + esc(c.theme) + ' · ' + esc(c.tranche) + ' · ' + esc(dateLongue(c.date)) + '</div>' +
+      (cand.length ? '<div class="bloc" style="margin-top:10px"><h3>Candidats</h3>' + cand.map(x => '<div class="cand"><span class="av">' + esc(initiales(x.nom)) + '</span><div class="qui">' + esc(x.nom) + '<small>' + (x.choix === 'LEADER' ? 'prend le leader' : 'assiste si besoin') + '</small></div><button class="btn vert" data-act="leadvalider" data-n="' + n + '" data-nom="' + esc(x.nom) + '">Valider</button></div>').join('') + '</div>' : '') +
+      '<div class="champ" style="margin-top:10px"><label>Ou un autre encadrant actif</label><select id="leadSel">' + options(noms, '', '— Choisir —') + '</select></div>' +
+      '<div class="btns"><button class="btn principal" data-act="leadselok" data-n="' + n + '">Désigner</button><button class="btn contour" data-act="fermer">Annuler</button></div>' +
+      '<p class="petit">La personne reçoit une notification (et un e-mail si elle les a acceptés). Le cours est mis à jour dans le planning et l\'agenda.</p>');
+  }
+  function panneauRelance(n) {
+    const c = trouverCours(n); if (!c) return;
+    const r = (LD().relance || {})[n] || { niveau: 0, tous: 0, le: '' }, niv = cyclesDe(c.tranche).join(', ');
+    const recent = r.le && Date.now() - new Date(r.le).getTime() < 3 * 864e5;
+    const msg = 'Le cours « ' + c.theme + ' » (' + c.tranche + ', ' + dateLongue(c.date) + ') cherche encore un leader. Si ce thème te plaît, positionne-toi dans le planning. Merci !';
+    ouvrirPanneau('<h2>Relancer l\'équipe</h2><div class="petit">' + esc(c.theme) + ' · ' + esc(c.tranche) + ' · ' + esc(dateCourte(c.date)) + ' · ' + (candDe(n).length ? candDe(n).length + ' candidat(s)' : 'aucun candidat') + '</div>' +
+      (recent ? '<div class="alerte" style="margin-top:10px">Déjà relancé ' + esc(quand(r.le)) + ' : une relance par cours tous les 3 jours au plus.</div>' : '') +
+      '<div class="champ large" style="margin-top:10px"><label>Qui reçoit la relance ?</label>' +
+      '<label class="radio-c on"><input type="radio" name="relC" value="niveau" checked data-act-change="relcible" data-nb="' + r.niveau + '"><span>Les encadrants qui suivent les ' + esc(niv) + '<small>' + r.niveau + ' personne(s)</small></span></label>' +
+      '<label class="radio-c"><input type="radio" name="relC" value="tous" data-act-change="relcible" data-nb="' + r.tous + '"><span>Toute l\'équipe active<small>' + r.tous + ' personne(s), sauf ceux déjà candidats</small></span></label></div>' +
+      '<div class="champ large" style="margin-top:10px"><label>Message</label><textarea id="relMsg" rows="4">' + esc(msg) + '</textarea></div>' +
+      '<div class="info" style="margin-top:10px"><b>Ce qu\'ils reçoivent</b><br>• Une notification dans l\'appli : dans leur « À faire » à l\'Accueil, avec la pastille rouge, et un bouton qui ouvre directement le cours.<br>• Un e-mail, seulement pour ceux qui ont accepté les e-mails de l\'appli.<br>La notification disparaît dès qu\'un leader est désigné.</div>' +
+      '<div class="btns"><button class="btn contour" data-act="fermer">Annuler</button><button class="btn principal" id="relOk" data-act="leadrelok" data-n="' + n + '"' + (recent ? ' disabled' : '') + '>Envoyer à ' + r.niveau + ' personne(s)</button></div>');
+  }
+  function panneauParamsLeaders() {
+    const p = LD().params; if (!p) { toast('Paramètres pas encore chargés : actualise l\'appli.', true); return; }
+    const noms = actifsNoms();
+    ouvrirPanneau('<h2>Paramètres des leaders</h2><div class="petit">Réservé au responsable pédagogique</div>' +
+      '<div class="bloc" style="margin-top:10px"><h3>Leader par défaut de chaque niveau</h3><p class="petit">Désigné tout seul quand un cours n\'a aucun candidat au délai ci-dessous. Choisis dans la liste des encadrants actifs, ou « Aucun ».</p>' +
+      '<div class="champs">' + NIVX.map(n => '<div class="champ"><label>' + n + '</label><select id="ldef' + n + '">' + options(noms.concat(p.defauts[n] && noms.indexOf(p.defauts[n]) < 0 ? [p.defauts[n]] : []), p.defauts[n] || '', 'Aucun') + '</select></div>').join('') + '</div>' +
+      '<p class="petit">Pour un cours de plusieurs niveaux, c\'est le leader par défaut du premier niveau qui est pris. « Aucun » : le cours t\'est signalé pour que tu désignes quelqu\'un.</p></div>' +
+      '<div class="bloc"><h3>Délai avant le leader par défaut</h3><div class="pas-pas"><button data-act="ldelai" data-d="-1">−</button><b id="ldelai">' + p.delai + '</b><span>jours avant le cours</span><button data-act="ldelai" data-d="1">+</button></div>' +
+      '<p class="petit">Entre 3 et 60 jours. Les candidatures restent ouvertes jusqu\'à ce délai.</p></div>' +
+      '<div class="bloc"><div class="prete"><h3>Relance automatique</h3><button class="interr' + (p.relanceAuto ? ' on' : '') + '" id="lrel" data-act="interr" aria-label="Relance automatique"></button></div>' +
+      '<p class="petit">7 jours avant le délai, si un cours n\'a encore aucun candidat, l\'équipe qui suit ce niveau reçoit la même relance que le bouton « Relancer l\'équipe ».</p></div>' +
+      '<div class="btns"><button class="btn principal" data-act="leadparamsok">Enregistrer</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
+  }
+
+  /* ----- Utilisation de « Mes cours » (responsable pédagogique) ----- */
+  function panneauUtilisation() {
+    const s = saisonDe(auj()), a = auj(), preps = S.data.preps || [], idx = {}; preps.forEach(p => idx[p.n] = p);
+    const cours = (S.data.cours || []).filter(c => c.statut === ST.VAL && c.leader && c.date && saisonDe(c.date) === s);
+    const faits = cours.filter(c => c.date <= a), prepares = cours.filter(c => idx[c.n] && Object.values(idx[c.n].parties || {}).some(Boolean));
+    const soirs = cours.filter(c => idx[c.n] && idx[c.n].modeCours).length, bilans = cours.filter(c => idx[c.n] && idx[c.n].bilan).length;
+    const rep = cours.map(c => idx[c.n] && idx[c.n].aide).filter(Boolean), aide = rep.filter(x => x !== 'pas').length;
+    const lead = {}; cours.forEach(c => { const x = lead[c.leader] = lead[c.leader] || { n: 0, p: 0, aide: [] }; x.n++; if (prepares.indexOf(c) >= 0) x.p++; if (idx[c.n] && idx[c.n].aide) x.aide.push(idx[c.n].aide); });
+    const LIB = { beaucoup: 'Beaucoup', unpeu: 'Un peu', pas: 'Pas vraiment' };
+    const majo = l => { if (!l.length) return '—'; const c = {}; l.forEach(x => c[x] = (c[x] || 0) + 1); return LIB[Object.keys(c).sort((x, y) => c[y] - c[x])[0]]; };
+    const parts = [['deroule', 'Déroulé'], ['materiel', 'Matériel'], ['objectifs', 'Objectifs'], ['mode', 'Mode cours'], ['ressources', 'Ressources']].map(([k, lib]) => [lib, cours.filter(c => idx[c.n] && (k === 'mode' ? idx[c.n].modeCours : idx[c.n].parties && idx[c.n].parties[k])).length]);
+    const max = Math.max(1, ...parts.map(x => x[1])), mode = LD().prepMode;
+    ouvrirPanneau('<h2>Utilisation de « Mes cours »</h2><div class="petit">Saison ' + s + ' · visible par toi seul</div>' +
+      '<div class="kpis4"><div><b>' + prepares.length + ' / ' + cours.length + '</b><span>cours préparés dans l\'appli</span></div><div><b>' + soirs + '</b><span>soirs en mode cours</span></div><div><b>' + bilans + ' / ' + faits.length + '</b><span>bilans remplis (cours passés)</span></div><div><b>' + (rep.length ? Math.round(100 * aide / rep.length) + ' %' : '—') + '</b><span>« ça m\'a aidé » (beaucoup ou un peu)</span></div></div>' +
+      '<div class="bloc"><h3>Par leader</h3>' + (Object.keys(lead).length ? '<table class="tab-u"><tr><th>Leader</th><th>Cours</th><th>Préparés</th><th>Aidé ?</th></tr>' +
+        Object.keys(lead).sort((x, y) => lead[y].n - lead[x].n).map(k => '<tr><td>' + esc(k) + '</td><td>' + lead[k].n + '</td><td>' + lead[k].p + '</td><td>' + majo(lead[k].aide) + '</td></tr>').join('') + '</table>' : '<p class="petit">Pas encore de cours avec leader cette saison.</p>') + '</div>' +
+      '<div class="bloc"><h3>Ce que les leaders utilisent</h3>' + parts.map(([lib, n]) => '<div class="barre-u"><span>' + lib + '</span><div><span style="width:' + Math.round(100 * n / max) + '%"></span></div><b>' + n + '</b></div>').join('') +
+      '<p class="petit">Nombre de cours où la partie a été remplie. Ce qui sert peu pourra être simplifié ou retiré.</p></div>' +
+      '<div class="bloc"><h3>Préparation dans l\'appli</h3>' +
+      '<label class="radio-c' + (mode !== 'demandee' ? ' on' : '') + '"><input type="radio" name="pmode" value="facultative"' + (mode !== 'demandee' ? ' checked' : '') + ' data-act-change="prepmode"><span>Facultative (aide)</span></label>' +
+      '<label class="radio-c' + (mode === 'demandee' ? ' on' : '') + '"><input type="radio" name="pmode" value="demandee"' + (mode === 'demandee' ? ' checked' : '') + ' data-act-change="prepmode"><span>Demandée</span></label>' +
+      '<p class="petit">« Demandée » : le leader reçoit un rappel à J-7 s\'il n\'a encore rien préparé, et le cours apparaît dans ton « À faire ». Tu changes d\'avis quand tu veux.</p></div>' +
+      '<div class="btns"><button class="btn principal" data-act="fermer">Fermer</button></div>');
+  }
+  function blocLeadersProfil() {
+    if (!aRole('PEDA') || !S.data.leaders) return '';
+    return '<div class="bloc"><h3>🎯 Leaders de cours</h3><p class="petit">Leader par défaut de chaque niveau, délai, relance automatique, et l\'utilisation de l\'espace « Mes cours » par l\'équipe.</p>' +
+      '<div class="btns"><button class="btn contour" data-act="leadparams">⚙️ Paramètres des leaders</button><button class="btn contour" data-act="mcutil">📊 Utilisation de Mes cours</button></div></div>';
+  }
+
+  /* =====================================================================
+   * v1.17 — ESPACE « MES COURS » (préparer, mode cours le soir, bilan)
+   * ===================================================================== */
+  const METHODES = ['Exposé', 'Démonstration', 'Pratique', 'Jeu', 'Mise en situation', 'Évaluation', 'Autre'];
+  const basculeEnc = () => apercuU ? '' : '<div class="bascule"><button class="' + (S.espaceEnc !== 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="section">Section</button><button class="' + (S.espaceEnc === 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="mescours">Mes cours</button></div>';
+  const equipeDe = c => [c.leader, c.enc2, c.enc3].filter(Boolean);
+  const monRole = c => c.leader === moi().nom ? 'leader' : [c.enc2, c.enc3].indexOf(moi().nom) >= 0 ? 'appui' : '';
+  const mesCoursMC = () => (S.data.cours || []).filter(c => c.n && c.date && c.statut === ST.VAL && monRole(c));
+  const prepVide = () => ({ objectifs: '', lignes: [], sequences: [], materiel: [], docs: [], mot: '' });
+  function prepEntree(n) { return (S.data.preps || []).find(p => p.n === n) || null; }
+  function prepDe(n) {
+    const l = S.prepLoc && S.prepLoc[n]; if (l) return l;
+    const e = prepEntree(n); return e && e.prep ? { prep: Object.assign(prepVide(), JSON.parse(JSON.stringify(e.prep))), prete: !!e.prete } : null;
+  }
+  function prepEdit(n) { S.prepLoc = S.prepLoc || {}; if (!S.prepLoc[n]) S.prepLoc[n] = prepDe(n) || { prep: prepVide(), prete: false }; return S.prepLoc[n]; }
+  function partiesDe(p) { return { objectifs: !!(p && (p.objectifs || (p.lignes || []).length)), deroule: !!(p && (p.sequences || []).length), materiel: !!(p && (p.materiel || []).length), ressources: !!(p && ((p.docs || []).length || p.mot)) }; }
+  function prepSauver(n) {
+    const x = prepEdit(n); x.t = Date.now(); sauver();
+    const k = 'prep|' + n; clearTimeout(minAuto[k]); minAuto[k] = setTimeout(() => { delete minAuto[k]; prepEnvoyer(n); }, 2000);
+    const e = document.getElementById('prepEtat'); if (e) e.innerHTML = etatAutoTexte('delai');
+  }
+  function prepEnvoyer(n) {
+    const x = S.prepLoc && S.prepLoc[n]; if (!x || apercuU) return;
+    const d = { n: n, prep: JSON.parse(JSON.stringify(x.prep)), prete: !!x.prete, t: x.t || Date.now() };
+    const op = S.outbox.find(o => o.action === 'prep.enregistrer' && o.donnees.n === n && o.cle !== opEnVol && !o.essais);
+    if (op) { op.donnees = d; op.cree = new Date().toISOString(); }
+    else S.outbox.push({ cle: uuid(), action: 'prep.enregistrer', donnees: d, libelle: 'Préparation du cours n° ' + n, module: 'planning', meta: { auto: 'prep' }, cree: new Date().toISOString() });
+    sauver(); majEtat(); traiterFile();
+  }
+  function prepEnregistree(op) {
+    const n = op.donnees.n, l = S.data.preps = S.data.preps || [];
+    let e = l.find(p => p.n === n); if (!e) { e = { n: n }; l.push(e); }
+    e.prep = op.donnees.prep; e.prete = op.donnees.prete; e.parties = partiesDe(op.donnees.prep); e.nbSeq = op.donnees.prep.sequences.length; e.nbMat = op.donnees.prep.materiel.length;
+    const x = S.prepLoc && S.prepLoc[n]; if (x && (x.t || 0) <= op.donnees.t && !minAuto['prep|' + n]) delete S.prepLoc[n];
+    const el = document.getElementById('prepEtat'); if (el) el.innerHTML = etatAutoTexte('ok');
+  }
+  function etatAutoTexte(a) { return a === 'delai' ? '<span class="statut attente">✎ enregistrement…</span>' : '<span class="statut valide">✓ enregistré</span>'; }
+  function lignesTheme(c) {
+    if (!S.dataE || !S.dataE.ref) return null;
+    const L = liensLivret(), out = [];
+    cyclesDe(c.tranche).forEach(niv => refNiveau(niv).forEach(it => { if ((L[it.id] ? L[it.id].themes : []).indexOf(c.theme) >= 0 && !out.some(x => x.id === it.id)) out.push(it); }));
+    return out;
+  }
+  function plage(c) { const d = minutes(c.heure); return d == null ? '' : hhmm(d) .replace(':', 'h') + '–' + hhmm(d + Math.round((c.duree || 2) * 60)).replace(':', 'h'); }
+  const dureeMin = m => m >= 60 ? Math.floor(m / 60) + ' h ' + pad(m % 60) : m + ' min';
+  let mcPrepQ = '';
+
+  function rendreMesCours() {
+    const y = window.scrollY, v = S.mcVue = S.mcVue || 'avenir';
+    const o = S.mcOuvert, c = o && (S.data.cours || []).find(x => x.n === o.n);
+    if (o && !c) S.mcOuvert = null;
+    let contenu;
+    if (S.mcOuvert && c) contenu = o.m === 'soir' ? vueSoir(c) : o.m === 'bilan' ? vueBilan(c) : vuePrep(c);
+    else contenu = v === 'soir' ? mcCeSoir() : v === 'preps' ? mcPreps() : v === 'passes' ? mcPasses() : mcAvenir();
+    const ong = (id, ic, lib) => '<button data-act="mcvue" data-v="' + id + '" class="' + (v === id && !S.mcOuvert ? 'actif' : '') + '"><span class="ico">' + ic + '</span>' + lib + '</button>';
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Mes cours', moi().nom, basculeEnc(), 'mc') + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
+      '<main>' + contenu + '</main><nav class="nav">' + ong('avenir', '📅', 'À venir') + ong('soir', '⏱️', 'Ce soir') + ong('preps', '📋', 'Préparations') + ong('passes', '🗂️', 'Passés') + '</nav>';
+    window.scrollTo(0, y); majEtat(); majHaut(); majChrono();
+  }
+  function carteMC(c, bouton) {
+    const d = dObj(c.date), r = monRole(c), e = prepEntree(c.n), p = prepDe(c.n), pa = partiesDe(p && p.prep), nb = Object.values(pa).filter(Boolean).length, j = joursAvant(c.date);
+    const autres = equipeDe(c).filter(x => x !== moi().nom).map(prenomDe);
+    return '<div class="carte-l"><div class="mc-c"><div class="mc-d"><small>' + JOURS[d.getDay()] + '</small><b>' + d.getDate() + '</b><small>' + MOISC[d.getMonth()] + '</small></div><div style="flex:1;min-width:0">' +
+      '<div class="titre"><b>' + esc(c.theme) + '</b></div><div class="meta">' + esc(plage(c) || c.heure || '') + ' · ' + esc(c.tranche) + (j === 0 ? ' · <b>ce soir</b>' : j > 0 ? ' · dans ' + j + ' jour' + (j > 1 ? 's' : '') : '') + '</div>' +
+      '<div class="ligne-haut" style="margin-top:4px"><span class="statut ' + (r === 'leader' ? 'valide' : 'attente') + '">' + (r === 'leader' ? 'Leader' : 'En appui') + '</span>' + (r === 'leader' ? (autres.length ? '<span class="petit">avec ' + esc(autres.join(', ')) + '</span>' : '') : '<span class="petit">leader : ' + esc(prenomDe(c.leader)) + '</span>') +
+      ((p && p.prete) || (e && e.prete) ? '<span class="statut valide">✓ prête</span>' : '') + (e && e.bilan ? '<span class="statut brouillon">bilan fait</span>' : '') + '</div>' +
+      (bouton !== false ? '<div class="mc-av"><span style="width:' + (25 * nb) + '%"></span></div><div class="petit">' + nb + ' / 4 préparé</div>' : '') + '</div></div>' +
+      '<div class="lead-b">' + (bouton || '<button class="btn ' + (r === 'leader' ? 'principal' : 'contour') + '" data-act="mcprep" data-n="' + c.n + '">' + (r === 'leader' ? (nb ? 'Continuer' : 'Préparer') : 'Voir son déroulé') + '</button>') + '</div></div>';
+  }
+  function mcAvenir() {
+    const a = auj(), l = mesCoursMC().filter(c => c.date >= a).sort((x, y) => (x.date + x.heure).localeCompare(y.date + y.heure));
+    const mesNiv = moi().niveaux && moi().niveaux.length ? moi().niveaux : NIVX;
+    const ch = coursAffiches().filter(c => chercheLeader(c) && cyclesDe(c.tranche).some(n => mesNiv.indexOf(n) >= 0)).length;
+    return '<p class="petit">' + (l.length ? l.length + ' cours à venir' : 'Aucun cours à venir') + ' · une aide pour préparer, à utiliser selon tes besoins' + (LD().prepMode === 'demandee' ? ' (préparation demandée par le responsable pédagogique)' : '') + '.</p>' +
+      (l.map(c => carteMC(c)).join('') || '<div class="vide">Tu n\'es leader ni en appui d\'aucun cours à venir.<br>Positionne-toi sur le planning !</div>') +
+      (ch ? '<button class="todo orange" data-act="mccherche"><span class="todo-ic">🙋</span><span><b>' + ch + ' cours de tes niveaux</b> cherche' + (ch > 1 ? 'nt' : '') + ' un leader ›</span></button>' : '');
+  }
+  function mcCeSoir() {
+    const a = auj(), l = mesCoursMC().filter(c => c.date === a);
+    if (!l.length) { const pr = mesCoursMC().filter(c => c.date > a).sort((x, y) => x.date.localeCompare(y.date))[0]; return '<div class="vide">Pas de cours pour toi ce soir.' + (pr ? '<br>Prochain : ' + esc(pr.theme) + ', ' + esc(dateLongue(pr.date)) + '.' : '') + '</div>'; }
+    return l.map(c => carteMC(c, '<button class="btn principal" data-act="mcsoir" data-n="' + c.n + '">⏱️ Mode cours</button><button class="btn contour" data-act="mcprep" data-n="' + c.n + '">Préparation</button>')).join('');
+  }
+  function mcPasses() {
+    const a = auj(), l = mesCoursMC().filter(c => c.date < a).sort((x, y) => y.date.localeCompare(x.date)).slice(0, 40);
+    return (l.map(c => { const e = prepEntree(c.n); return carteMC(c, (monRole(c) === 'leader' && !(e && e.bilan) ? '<button class="btn principal" data-act="mcbilan" data-n="' + c.n + '">Faire le bilan</button>' : '') + '<button class="btn contour" data-act="mcprep" data-n="' + c.n + '">' + (e && e.bilan ? 'Voir la préparation et le bilan' : 'Voir la préparation') + '</button>'); }).join('') ||
+      '<div class="vide">Pas encore de cours passé comme leader ou en appui.</div>');
+  }
+  function mcPreps() {
+    const q = mcPrepQ.trim().toLowerCase(), mien = new Set(mesCoursMC().map(c => c.n)), cours = {}; (S.data.cours || []).forEach(c => cours[c.n] = c);
+    const l = (S.data.preps || []).filter(p => (p.nbSeq || p.nbMat || (p.parties && Object.values(p.parties).some(Boolean)))).filter(p => !q || (p.theme + ' ' + p.leader + ' ' + (p.niveaux || []).join(' ')).toLowerCase().indexOf(q) >= 0)
+      .sort((x, y) => String((cours[y.n] || {}).date || '').localeCompare(String((cours[x.n] || {}).date || '')));
+    const li = p => { const c = cours[p.n] || {}; return '<button class="todo info" data-act="mcvoirprep" data-n="' + p.n + '"><span class="todo-ic">📋</span><span><b>' + esc(p.theme) + '</b> <span class="badge">' + esc((p.niveaux || []).join('+')) + '</span><br><span class="petit">' +
+      esc(p.leader || '') + (c.date ? ' · ' + esc(dateCourte(c.date)) : '') + ' · ' + (p.nbSeq || 0) + ' séquence(s) · ' + (p.nbMat || 0) + ' matériel' + (p.bilan ? ' · bilan fait' : '') + '</span></span></button>'; };
+    const a = l.filter(p => mien.has(p.n)), b = l.filter(p => !mien.has(p.n));
+    return '<div class="champ" style="margin-bottom:10px"><input type="search" data-mcq="1" placeholder="Chercher un thème, un leader, un niveau…" value="' + esc(mcPrepQ) + '"></div><div id="mcPrepRes">' +
+      '<h2 class="titre-vue">Mes préparations</h2>' + (a.map(li).join('') || '<div class="vide">Aucune pour l\'instant.</div>') +
+      '<h2 class="titre-vue" style="margin-top:16px">Préparations de l\'équipe</h2><p class="petit">Un futur leader du même thème peut reprendre une préparation : ouvre-la, puis « Copier dans un de mes cours ».</p>' + (b.map(li).join('') || '<div class="vide">Aucune pour l\'instant.</div>') + '</div>';
+  }
+  async function voirPrepAutre(n) {
+    const e = prepEntree(n); let prep = e && e.prep;
+    if (!prep) {
+      if (!navigator.onLine) { toast('Il faut du réseau pour ouvrir cette préparation.', true); return; }
+      try { const r = await appel('prep.lire', { n: n }); if (!r.ok) { toast(r.erreur, true); return; } prep = r.prep; } catch (er) { toast(er.message, true); return; }
+    }
+    const a = auj(), cibles = mesCoursMC().filter(c => c.date >= a && monRole(c) === 'leader' && c.n !== n);
+    const p = Object.assign(prepVide(), prep);
+    ouvrirPanneau('<h2>📋 ' + esc(e ? e.theme : '') + '</h2><div class="petit">' + esc(e ? e.leader : '') + '</div>' +
+      (p.objectifs ? '<div class="bloc" style="margin-top:10px"><h3>Objectifs</h3><div style="white-space:pre-line">' + esc(p.objectifs) + '</div></div>' : '') +
+      (p.sequences.length ? '<div class="bloc"><h3>Déroulé</h3>' + p.sequences.map(s => '<div class="seq-m"><span>' + esc(s.titre) + '</span><span>' + s.duree + ' min' + (s.methode ? ' · ' + esc(s.methode) : '') + '</span></div>').join('') + '</div>' : '') +
+      (p.materiel.length ? '<div class="bloc"><h3>Matériel</h3>' + p.materiel.map(m => '<div class="seq-m"><span>' + esc(m.lib) + '</span><span>' + esc(m.lieu) + '</span></div>').join('') + '</div>' : '') +
+      (p.docs.length ? '<div class="bloc"><h3>Documents</h3>' + p.docs.map(d => '<div class="seq-m"><a href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(d.titre || d.url) + '</a></div>').join('') + '</div>' : '') +
+      (cibles.length ? '<div class="champ" style="margin-top:10px"><label>Copier dans un de mes cours</label><select id="mcCible">' + options(cibles.map(c => ({ v: c.n, t: dateCourte(c.date) + ' · ' + c.tranche + ' · ' + c.theme }))) + '</select></div>' +
+        '<div class="btns"><button class="btn principal" data-act="mccopier" data-n="' + n + '">Copier</button><button class="btn contour" data-act="fermer">Fermer</button></div><p class="petit">Copie les objectifs, le déroulé (sans les encadrants), le matériel et les documents. Ce qui est déjà dans ta préparation est remplacé.</p>'
+        : '<div class="btns"><button class="btn contour" data-act="fermer">Fermer</button></div>'));
+    mcCopie = p;
+  }
+  let mcCopie = null;
+
+  /* ----- Préparer ----- */
+  function vuePrep(c) {
+    const x = prepDe(c.n) || { prep: prepVide(), prete: false }, p = x.prep, r = monRole(c), peda = aRole('PEDA'), lect = !r && !peda;
+    const pa = partiesDe(p), equipe = equipeDe(c), dCours = Math.round((c.duree || 2) * 60), e = prepEntree(c.n);
+    const ch = (k, lib, i) => '<a href="#prep' + i + '" class="' + (pa[k] ? 'ok' : '') + '">' + (pa[k] ? '✓ ' : '') + lib + '</a>';
+    // 1. Objectifs
+    const lt = lignesTheme(c);
+    const obj = '<div class="bloc prep-s" id="prep1"><h3><span class="num">1</span>Objectifs</h3><div class="champ large"><textarea rows="3" data-pc="objectifs" placeholder="À la fin du cours, le JSP sait…">' + esc(p.objectifs || c.objectifs || '') + '</textarea></div>' +
+      (c.objectifs ? '<p class="petit">Repris du planning. Tu peux le reformuler.</p>' : '') +
+      (lt === null ? '' : '<div class="lignes-p"><div class="petit" style="margin-top:8px"><b>Lignes du livret visées</b></div>' + (lt.length ? lt.map(it => '<label><input type="checkbox" data-pc="ligne" value="' + esc(it.id) + '"' + (p.lignes.indexOf(it.id) >= 0 ? ' checked' : '') + '> <span>' + esc(it.lib) + '</span></label>').join('') : '<p class="petit">Aucune ligne du livret reliée à ce thème.</p>') + '</div>') + '</div>';
+    // 2. Déroulé
+    let t = minutes(c.heure); const tot = p.sequences.reduce((s, q) => s + (Number(q.duree) || 0), 0);
+    const seqs = p.sequences.map((s, i) => { const h = t != null ? hhmm(t).replace(':', 'h') : ''; if (t != null) t += Number(s.duree) || 0;
+      return '<div class="seq"><span class="h">' + h + '</span><div class="seq-c"><input data-pc="seq" data-i="' + i + '" data-k="titre" value="' + esc(s.titre) + '" placeholder="Séquence (ex. Accueil, appel, tenue)">' +
+        '<div class="l2"><input type="number" min="0" max="300" step="5" data-pc="seq" data-i="' + i + '" data-k="duree" value="' + esc(s.duree || '') + '" placeholder="min">' +
+        '<select data-pc="seq" data-i="' + i + '" data-k="methode">' + options(METHODES, s.methode, 'Méthode') + '</select><select data-pc="seq" data-i="' + i + '" data-k="enc">' + options(['Tous'].concat(equipe), s.enc, 'Qui ?') + '</select></div></div>' +
+        '<div class="seq-x"><button data-act="mcseq" data-op="haut" data-i="' + i + '" aria-label="Monter">↑</button><button data-act="mcseq" data-op="suppr" data-i="' + i + '" aria-label="Retirer">✕</button></div></div>'; }).join('');
+    const ecart = tot - dCours, totCls = !tot ? '' : Math.abs(ecart) <= 5 ? 'res-A' : ecart > 0 ? 'res-NA' : 'res-EVA';
+    const der = '<div class="bloc prep-s" id="prep2"><h3><span class="num">2</span>Déroulé</h3>' + (seqs || '<p class="petit">Découpe ton cours en séquences : l\'heure de chacune se calcule toute seule.</p>') +
+      '<div class="btns"><button class="btn contour" data-act="mcseq" data-op="ajout">＋ Ajouter une séquence</button></div>' +
+      (tot ? '<div class="total ' + totCls + '"><span>Total ' + dureeMin(tot) + '</span><span>' + (Math.abs(ecart) <= 5 ? 'pile la durée du cours' : ecart > 0 ? dureeMin(ecart) + ' de plus que le cours (' + dureeMin(dCours) + ')' : 'reste ' + dureeMin(-ecart) + ' sur ' + dureeMin(dCours)) + '</span></div>' : '') +
+      '<p class="petit">Partagé avec ' + (equipe.length > 1 ? 'l\'équipe du cours' : 'l\'encadrant en appui') + '. Le soir, le déroulé remplit les séquences de la fiche de suivi.</p></div>';
+    // 3. Matériel
+    const mat = '<div class="bloc prep-s" id="prep3"><h3><span class="num">3</span>Matériel</h3>' + p.materiel.map((m, i) => '<div class="mat-l"><input type="checkbox" data-pc="mat" data-i="' + i + '" data-k="ok"' + (m.ok ? ' checked' : '') + ' aria-label="Prêt">' +
+      '<input data-pc="mat" data-i="' + i + '" data-k="lib" value="' + esc(m.lib) + '" placeholder="Quoi (ex. 8 casques F1)"><input data-pc="mat" data-i="' + i + '" data-k="lieu" value="' + esc(m.lieu) + '" placeholder="Où"><button data-act="mcmat" data-op="suppr" data-i="' + i + '" aria-label="Retirer">✕</button></div>').join('') +
+      '<div class="btns"><button class="btn contour" data-act="mcmat" data-op="ajout">＋ Ajouter du matériel</button>' + (c.materiel && !p.materiel.length ? '<button class="btn contour" data-act="mcmat" data-op="planning">Reprendre le matériel du planning</button>' : '') + '</div>' +
+      '<p class="petit">Coche ce qui est prêt. Repris dans le tableau matériel de la fiche de suivi.</p></div>';
+    // 4. Ressources
+    const Q = S.dataE && S.dataE.quiz, qk = Q ? Q.themes.filter(k => k.slice(k.indexOf('|') + 1) === c.theme) : [], nvQE = typeof mesNiveauxQE === 'function' ? mesNiveauxQE() : [];
+    const nbCQ = S.dataE && S.dataE.carnetQuestions ? S.dataE.carnetQuestions.filter(q => q.portee === 'COURS' && q.date === c.date && q.niveaux.some(x => cyclesDe(c.tranche).indexOf(x) >= 0)).length : 0;
+    const res = '<div class="bloc prep-s" id="prep4"><h3><span class="num">4</span>Ressources</h3>' +
+      qk.map(k => { const niv = k.split('|')[0], nq = Q.questions.filter(q => q.niv === niv && q.theme === c.theme).length; return '<div class="res-l"><span>🧠 Quiz d\'entraînement « ' + esc(c.theme) + ' » <span class="petit">· ' + esc(niv === 'TOUS' ? 'tous' : niv) + ' · ' + nq + ' questions</span></span>' + (nvQE.indexOf(niv) >= 0 ? '<button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(c.theme) + '">Modifier</button>' : '') + '</div>'; }).join('') +
+      (!qk.length && nvQE.length ? '<div class="res-l"><span>🧠 Quiz d\'entraînement sur ce thème</span><button class="btn lien" data-act="mcquiz" data-n="' + c.n + '">＋ Créer</button></div>' : '') +
+      (S.dataE && S.dataE.carnetQuestions && peutQuestionsCours(c) ? '<div class="res-l"><span>💭 Questions pour le carnet <span class="petit">· ' + nbCQ + '</span></span><button class="btn lien" data-act="cqcours" data-n="' + c.n + '">＋ Ajouter</button></div>' : '') +
+      '<div class="petit" style="margin-top:10px"><b>Documents (Drive, vidéo…)</b></div>' + p.docs.map((d, i) => '<div class="doc-l"><input data-pc="doc" data-i="' + i + '" data-k="titre" value="' + esc(d.titre) + '" placeholder="Titre"><input type="url" data-pc="doc" data-i="' + i + '" data-k="url" value="' + esc(d.url) + '" placeholder="https://…"><button data-act="mcdoc" data-op="suppr" data-i="' + i + '" aria-label="Retirer">✕</button></div>').join('') +
+      '<div class="btns"><button class="btn contour" data-act="mcdoc" data-op="ajout">＋ Lien</button></div>' +
+      '<div class="champ large" style="margin-top:10px"><label>Mot pour l\'équipe du cours</label><textarea rows="2" data-pc="mot" placeholder="Rendez-vous 18h45 pour sortir le matériel…">' + esc(p.mot) + '</textarea></div></div>';
+    const bil = e && e.bilanDetail ? '<div class="bloc"><h3>Bilan</h3>' + [['Ce qui a bien marché', 'ok'], ['À améliorer', 'ameliorer'], ['Points à revoir avec les JSP', 'revoir']].filter(z => e.bilanDetail[z[1]]).map(z => '<div class="petit"><b>' + z[0] + '</b></div><div style="white-space:pre-line;margin-bottom:6px">' + esc(e.bilanDetail[z[1]]) + '</div>').join('') + '</div>' : '';
+    return '<button class="btn lien" data-act="mcfermer">‹ Mes cours</button>' +
+      '<div class="bloc"><h2 style="margin:0">' + esc(c.theme) + '</h2><div class="petit">' + esc(Maj(dateCourte(c.date))) + ' · ' + esc(plage(c) || c.heure) + ' · ' + esc(c.tranche) + (c.lieu ? ' · ' + esc(c.lieu) : '') + '</div>' +
+      '<div class="ligne-haut" style="margin-top:6px"><span class="statut valide">Leader : ' + esc(prenomDe(c.leader)) + '</span>' + [c.enc2, c.enc3].filter(Boolean).map(z => '<span class="statut attente">Appui : ' + esc(prenomDe(z)) + '</span>').join('') + '<span id="prepEtat"></span></div>' +
+      '<p class="petit">Enregistré au fur et à mesure. Rien n\'est obligatoire : remplis ce qui t\'aide.</p><div class="parts">' + ch('objectifs', 'Objectifs', 1) + ch('deroule', 'Déroulé', 2) + ch('materiel', 'Matériel', 3) + ch('ressources', 'Ressources', 4) + '</div></div>' +
+      '<fieldset class="prep-fs' + (lect ? ' lecture-seule' : '') + '"' + (lect ? ' disabled' : '') + '>' + obj + der + mat + res + '</fieldset>' + bil +
+      (lect ? '' : '<div class="bloc"><div class="prete"><div><b>Ma préparation est prête</b><div class="petit">Pour toi seul : rien n\'est envoyé pour relecture.</div></div><button class="interr' + (x.prete ? ' on' : '') + '" data-act="mcprete" data-n="' + c.n + '" aria-label="Ma préparation est prête"></button></div></div>') +
+      '<div class="btns"><button class="btn contour" data-act="pdffiche" data-n="' + c.n + '">📄 Fiche de cours PDF</button><button class="btn principal" data-act="mcsoir" data-n="' + c.n + '">⏱️ Mode cours</button></div>';
+  }
+  /** Saisie dans la préparation : gardée sur l'appareil, envoyée 2 s après la dernière frappe, sans redessiner l'écran. */
+  function majPrep(el, ev) {
+    const o = S.mcOuvert; if (!o) return;
+    const d = el.dataset, x = prepEdit(o.n), p = x.prep, i = Number(d.i);
+    if (d.pc === 'objectifs' || d.pc === 'mot') p[d.pc] = el.value;
+    else if (d.pc === 'ligne') { const k = p.lignes.indexOf(el.value); if (el.checked && k < 0) p.lignes.push(el.value); if (!el.checked && k >= 0) p.lignes.splice(k, 1); }
+    else if (d.pc === 'seq' && p.sequences[i]) { p.sequences[i][d.k] = d.k === 'duree' ? Math.max(0, Math.min(300, Math.round(Number(el.value) || 0))) : el.value; if (d.k === 'duree' && ev.type === 'change') { prepSauver(o.n); rendre(); return; } }
+    else if (d.pc === 'mat' && p.materiel[i]) p.materiel[i][d.k] = d.k === 'ok' ? el.checked : el.value;
+    else if (d.pc === 'doc' && p.docs[i]) p.docs[i][d.k] = el.value.trim();
+    prepSauver(o.n);
+  }
+  /** Le déroulé et le matériel préparés pré-remplissent la fiche de suivi du soir. */
+  function prepPourFiche(date, niveau) {
+    const lv = niveauxDe(niveau);
+    return (S.data.cours || []).filter(c => c.date === date && c.statut === ST.VAL && cyclesDe(c.tranche).some(x => lv.indexOf(x) >= 0)).map(c => prepDe(c.n)).filter(Boolean).map(x => x.prep);
+  }
+
+  /* ----- Mode cours (le soir) : minuteur par séquence, retard sur le déroulé, accès aux présences, au livret, à la fiche ----- */
+  let mcTimer = null;
+  function soirEtat(n) { const s = S.mcSoir; return s && s.n === n ? s : null; }
+  function vueSoir(c) {
+    const x = prepDe(c.n), p = x ? x.prep : prepVide(), seqs = p.sequences, s = soirEtat(c.n), r = monRole(c);
+    const tuile = (act, lib, sous) => '<button data-act="' + act + '" data-n="' + c.n + '"><b>' + lib + '</b><small>' + sous + '</small></button>';
+    const nOk = p.materiel.filter(m => m.ok).length;
+    const tuiles = '<div class="tuiles-mc">' + tuile('mcpres', '📋 Présences', 'appel du soir') + tuile('mclivret', '📘 Livret', 'lignes de ce cours') + tuile('mcfiche', '📝 Fiche de suivi', seqs.length ? 'déroulé déjà repris' : 'fiche du soir') +
+      tuile('mcmatsoir', '🧰 Matériel', p.materiel.length ? nOk + ' / ' + p.materiel.length + ' prêts' : 'rien de noté') + '</div>' +
+      (r === 'leader' ? '<p class="petit">Le soir de son cours, le leader a automatiquement les présences, le livret et la fiche de suivi de ce cours.</p>' : '');
+    let corps;
+    if (!seqs.length) corps = '<div class="alerte">Pas de déroulé préparé pour ce cours : le minuteur a besoin des séquences. <button class="btn lien" data-act="mcprep" data-n="' + c.n + '">Préparer le déroulé</button></div>';
+    else if (!s) corps = '<div class="bloc">' + seqs.map((q, i) => '<div class="seq-m"><span>' + (i + 1) + '. ' + esc(q.titre) + '</span><span>' + q.duree + ' min</span></div>').join('') +
+      '<div class="btns"><button class="btn principal" data-act="mcdemarrer" data-n="' + c.n + '">▶ Démarrer le cours</button></div></div>';
+    else {
+      const i = Math.min(s.i, seqs.length - 1), q = seqs[i];
+      let h0 = minutes(c.heure); const debuts = []; seqs.forEach(z => { debuts.push(h0); if (h0 != null) h0 += Number(z.duree) || 0; });
+      corps = '<div class="chrono"><div class="t" id="chrono">--:--</div><div class="sur">sur ' + (q.duree || 0) + ' min' + (s.pauseA ? ' · en pause' : '') + '</div></div>' +
+        '<div class="seq-act"><div class="k">Séquence ' + (i + 1) + ' / ' + seqs.length + (debuts[i] != null ? ' · ' + hhmm(debuts[i]).replace(':', 'h') : '') + '</div><div class="ti">' + esc(q.titre) + '</div><div class="petit">' + esc([q.methode, q.enc].filter(Boolean).join(' · ')) + '</div>' +
+        '<div class="btns">' + (i < seqs.length - 1 ? '<button class="btn principal" data-act="mcsuivant" data-n="' + c.n + '">Séquence suivante</button>' : '') + '<button class="btn contour" data-act="mcpause" data-n="' + c.n + '">' + (s.pauseA ? 'Reprendre' : 'Pause') + '</button></div></div>' +
+        seqs.map((z, k) => k === i ? '' : '<div class="seq-m' + (k < i ? ' fait' : '') + '"><span>' + (debuts[k] != null ? hhmm(debuts[k]).replace(':', 'h') + ' · ' : '') + esc(z.titre) + (k < i ? ' ✓' : '') + '</span><span>' + z.duree + ' min</span></div>').join('') +
+        '<div class="total" id="retard"></div>';
+    }
+    return '<button class="btn lien" data-act="mcprep" data-n="' + c.n + '">‹ Préparation</button><div class="bloc"><h2 style="margin:0">Ce soir · ' + esc(c.theme) + '</h2><div class="petit">' + esc(c.tranche) + ' · ' + esc(plage(c) || c.heure) + (r === 'leader' ? ' · tu es leader' : '') + '</div></div>' +
+      corps + tuiles + '<div class="btns"><button class="btn vert" data-act="mcbilan" data-n="' + c.n + '">Terminer le cours et faire le bilan</button></div>';
+  }
+  function tempsSoir(s) { const now = s.pauseA || Date.now(); return { seq: now - s.debutSeq - (s.pauseSeq || 0), cours: now - s.debut - (s.pauseTot || 0) }; }
+  function majChrono() {
+    clearInterval(mcTimer); mcTimer = null;
+    const o = S.mcOuvert; if (S.espaceEnc !== 'mescours' || !o || o.m !== 'soir' || !soirEtat(o.n)) return;
+    const tic = () => {
+      const s = soirEtat(o.n), el = document.getElementById('chrono'); if (!s || !el) { clearInterval(mcTimer); mcTimer = null; return; }
+      const c = (S.data.cours || []).find(x => x.n === o.n), x = prepDe(o.n); if (!c || !x) return;
+      const seqs = x.prep.sequences, i = Math.min(s.i, seqs.length - 1), t = tempsSoir(s), sec = Math.max(0, Math.floor(t.seq / 1000));
+      el.textContent = pad(Math.floor(sec / 60)) + ':' + pad(sec % 60); el.classList.toggle('depasse', sec > (Number(seqs[i].duree) || 0) * 60);
+      const prevu = seqs.slice(0, i).reduce((a, q) => a + (Number(q.duree) || 0), 0) * 60 + Math.min(sec, (Number(seqs[i].duree) || 0) * 60);
+      const ec = Math.round((t.cours / 1000 - prevu) / 60), r = document.getElementById('retard');
+      if (r) { r.className = 'total ' + (ec >= 3 ? 'res-EVA' : ec <= -3 ? 'res-A' : 'res-A'); r.textContent = ec >= 3 ? ec + ' min de retard sur le déroulé' : ec <= -3 ? (-ec) + ' min d\'avance sur le déroulé' : 'Dans les temps'; }
+    };
+    tic(); mcTimer = setInterval(tic, 1000);
+  }
+  /** Ouvre la soirée du cours (présences, livret ou fiche) sur le bon niveau. */
+  function ouvrirSoireeCours(c, section) {
+    const dt = c.date, niv = normaliserTranche(c.tranche);
+    if (S.soiree && S.soiree.date !== dt && soireeOccupee() && !confirm('La soirée du ' + dateLongue(S.soiree.date) + ' contient des saisies non envoyées : la fermer pour ouvrir celle du ' + dateLongue(dt) + ' ?')) return;
+    if (!S.soiree || S.soiree.date !== dt) { const pr = propositions(dt); const ong = (pr.niveaux.length ? pr.niveaux : [niv]).slice(0, MAX_ONGLETS).map(n => nouvelOnglet(dt, n)); S.soiree = { date: dt, onglets: ong, actif: ong[0].id }; }
+    let o = S.soiree.onglets.find(x => niveauxDe(x.niveau).some(n => cyclesDe(c.tranche).indexOf(n) >= 0));
+    if (!o && S.soiree.onglets.length < MAX_ONGLETS) { o = nouvelOnglet(dt, niv); S.soiree.onglets.push(o); }
+    if (o) { S.soiree.actif = o.id; o.section = section; }
+    S.espaceEnc = 'section'; vue = S.vue = 'soiree'; sousVue = 'soiree'; sauver(); rendre(); window.scrollTo(0, 0);
+    toast('Pour revenir au mode cours : « Mes cours » en haut de l\'écran.');
+  }
+
+  /* ----- Bilan ----- */
+  let mcAide = '';
+  function vueBilan(c) {
+    const s = soirEtat(c.n), x = prepDe(c.n), nbs = x ? x.prep.sequences.length : 0, e = prepEntree(c.n), b = (e && e.bilanDetail) || {};
+    const prevu = x ? x.prep.sequences.reduce((a, q) => a + (Number(q.duree) || 0), 0) : 0, reel = s ? Math.round(tempsSoir(s).cours / 60000) : 0;
+    if (!mcAide && e && e.aide) mcAide = e.aide;
+    const ab = (v, lib) => '<button class="' + (mcAide === v ? 'on' : '') + '" data-act="mcaide" data-v="' + v + '">' + lib + '</button>';
+    return '<button class="btn lien" data-act="' + (s ? 'mcsoir' : 'mcprep') + '" data-n="' + c.n + '">‹ ' + (s ? 'Mode cours' : 'Préparation') + '</button>' +
+      '<div class="bloc"><h2 style="margin:0">Bilan · ' + esc(c.theme) + '</h2><div class="petit">' + esc(Maj(dateLongue(c.date))) + ' · ' + esc(c.tranche) + ' · ' + (LD().prepMode === 'demandee' ? 'demandé' : 'facultatif') + '</div>' +
+      (s && nbs ? '<div class="total res-A" style="margin-top:8px"><span>' + Math.min(s.i + 1, nbs) + ' séquence(s) sur ' + nbs + ' · ' + dureeMin(reel) + '</span><span>prévu ' + dureeMin(prevu) + '</span></div>' : '') + '</div>' +
+      '<div class="bloc"><div class="champ large"><label>Ce qui a bien marché</label><textarea id="bOk" rows="3">' + esc(b.ok || '') + '</textarea></div>' +
+      '<div class="champ large" style="margin-top:8px"><label>À améliorer la prochaine fois</label><textarea id="bAm" rows="3">' + esc(b.ameliorer || '') + '</textarea></div>' +
+      '<div class="champ large" style="margin-top:8px"><label>Points à revoir avec les JSP</label><textarea id="bRe" rows="3">' + esc(b.revoir || '') + '</textarea></div>' +
+      '<p class="petit">Ces réponses remplissent « Points positifs », « Amélioration » et « Points à revoir » de la fiche de suivi de ce soir, si elles sont encore vides.</p></div>' +
+      '<div class="bloc"><h3>L\'espace Mes cours t\'a-t-il aidé pour ce cours ?</h3><div class="aide3">' + ab('beaucoup', 'Beaucoup') + ab('unpeu', 'Un peu') + ab('pas', 'Pas vraiment') + '</div>' +
+      '<p class="petit">Une question, une touche : ta réponse aide le responsable pédagogique à juger si cet outil est utile.</p></div>' +
+      '<div class="btns"><button class="btn principal" data-act="mcbilanok" data-n="' + c.n + '">Enregistrer le bilan</button></div><p class="petit" style="text-align:center">La préparation est gardée : un futur leader du même thème pourra la reprendre.</p>';
+  }
+  function enregistrerBilan(c) {
+    const v = id => (document.getElementById(id) || {}).value || '', s = soirEtat(c.n), x = prepDe(c.n);
+    const bilan = { ok: v('bOk').trim(), ameliorer: v('bAm').trim(), revoir: v('bRe').trim(), minutes: s ? Math.round(tempsSoir(s).cours / 60000) : 0, faites: s ? s.i + 1 : 0, modeCours: !!s };
+    // Fiche de suivi du soir ouverte sur l'appareil : on complète les rubriques encore vides
+    if (S.soiree && S.soiree.date === c.date) {
+      const o = S.soiree.onglets.find(z => !z.archive && niveauxDe(z.niveau).some(n => cyclesDe(c.tranche).indexOf(n) >= 0));
+      if (o) { let m = false; [['pointsPositifs', bilan.ok], ['amelioration', bilan.ameliorer], ['pointsARevoir', bilan.revoir]].forEach(([k, t]) => { if (t && !String(o.f[k] || '').trim()) { o.f[k] = t; m = true; } }); if (m) planifierAuto('fiche', o); }
+    }
+    const e = prepEntree(c.n) || (S.data.preps = S.data.preps || [], S.data.preps.push({ n: c.n, theme: c.theme }), prepEntree(c.n));
+    e.bilan = true; e.bilanDetail = bilan; e.aide = mcAide; e.modeCours = bilan.modeCours;
+    if (S.mcSoir && S.mcSoir.n === c.n) S.mcSoir = null;
+    S.mcOuvert = null; S.mcVue = 'passes'; const a = mcAide; mcAide = '';
+    ajouterOp('prep.bilan', { n: c.n, bilan: bilan, aide: a }, 'Bilan du cours n° ' + c.n);
+  }
+
+  /** Actions de la v1.17. Renvoie true si l'action est traitée ici. */
+  function agirMC(act, el) {
+    const n = el.getAttribute('data-n') ? Number(el.getAttribute('data-n')) : null, c = n ? (S.data && (S.data.cours || []).find(x => x.n === n)) : null;
+    switch (act) {
+      case 'theme': try { localStorage.setItem(CLE_THEME, el.getAttribute('data-v')); } catch (e) { } appliquerTheme(); if (S.mode === 'jsp' || apercu) rendreEspace(); else rendre(); return true;
+      case 'nouveautes': voirNouveautes(); return true;
+      case 'espenc': S.espaceEnc = el.getAttribute('data-v'); sauver(); viderAuto(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcvue': S.mcVue = el.getAttribute('data-v'); S.mcOuvert = null; sauver(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcfermer': viderAuto(); S.mcOuvert = null; sauver(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcprep': fermerPanneau(); S.espaceEnc = 'mescours'; S.mcOuvert = { n: n, m: 'prep' }; sauver(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcsoir': S.mcOuvert = { n: n, m: 'soir' }; sauver(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcbilan': S.espaceEnc = 'mescours'; S.mcOuvert = { n: n, m: 'bilan' }; sauver(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcbilanok': if (c) enregistrerBilan(c); return true;
+      case 'mcaide': mcAide = el.getAttribute('data-v'); document.querySelectorAll('.aide3 button').forEach(b => b.classList.toggle('on', b === el)); return true;
+      case 'mcdemarrer': S.mcSoir = { n: n, i: 0, debut: Date.now(), debutSeq: Date.now(), pauseTot: 0, pauseSeq: 0, pauseA: null }; sauver(); rendre(); return true;
+      case 'mcsuivant': { const s = soirEtat(n); if (!s) return true; if (s.pauseA) { s.pauseTot += Date.now() - s.pauseA; s.pauseA = null; } s.i++; s.debutSeq = Date.now(); s.pauseSeq = 0; sauver(); rendre(); return true; }
+      case 'mcpause': { const s = soirEtat(n); if (!s) return true; if (s.pauseA) { const d = Date.now() - s.pauseA; s.pauseTot += d; s.pauseSeq += d; s.pauseA = null; } else s.pauseA = Date.now(); sauver(); rendre(); return true; }
+      case 'mcpres': case 'mclivret': case 'mcfiche': if (c) ouvrirSoireeCours(c, act === 'mcpres' ? 'presences' : act === 'mclivret' ? 'livret' : 'fiche'); return true;
+      case 'mcmatsoir': {
+        const x = prepDe(n); if (!x || !x.prep.materiel.length) { toast('Aucun matériel noté dans la préparation.'); return true; }
+        ouvrirPanneau('<h2>🧰 Matériel</h2>' + x.prep.materiel.map((m, i) => '<label class="cases" style="display:flex;gap:8px;padding:6px 0;border-top:1px solid var(--bord)"><input type="checkbox" data-pcm="' + i + '"' + (m.ok ? ' checked' : '') + '> ' + esc(m.lib) + (m.lieu ? ' <span class="petit">· ' + esc(m.lieu) + '</span>' : '') + '</label>').join('') +
+          '<div class="btns"><button class="btn principal" data-act="fermermat">Fermer</button></div>');
+        return true;
+      }
+      case 'fermermat': fermerPanneau(); rendre(); return true;
+      case 'mcprete': { const x = prepEdit(n); x.prete = !x.prete; el.classList.toggle('on', x.prete); prepSauver(n); return true; }
+      case 'mcseq': {
+        const o = S.mcOuvert; if (!o) return true; const p = prepEdit(o.n).prep, i = Number(el.getAttribute('data-i')), op = el.getAttribute('data-op');
+        if (op === 'ajout') { if (p.sequences.length >= 25) { toast('25 séquences au plus.', true); return true; } p.sequences.push({ titre: '', duree: 10, methode: '', enc: '' }); }
+        if (op === 'suppr') p.sequences.splice(i, 1);
+        if (op === 'haut' && i > 0) { const z = p.sequences[i]; p.sequences[i] = p.sequences[i - 1]; p.sequences[i - 1] = z; }
+        prepSauver(o.n); rendre(); return true;
+      }
+      case 'mcmat': {
+        const o = S.mcOuvert; if (!o) return true; const p = prepEdit(o.n).prep, op = el.getAttribute('data-op');
+        if (op === 'ajout') p.materiel.push({ lib: '', lieu: '', ok: false });
+        if (op === 'suppr') p.materiel.splice(Number(el.getAttribute('data-i')), 1);
+        if (op === 'planning') { const cc = (S.data.cours || []).find(x => x.n === o.n); String(cc && cc.materiel || '').split(/\n|;|,(?![^(]*\))/).map(s => s.trim()).filter(Boolean).slice(0, 50).forEach(s => p.materiel.push({ lib: s.slice(0, 150), lieu: '', ok: false })); }
+        prepSauver(o.n); rendre(); return true;
+      }
+      case 'mcdoc': {
+        const o = S.mcOuvert; if (!o) return true; const p = prepEdit(o.n).prep, op = el.getAttribute('data-op');
+        if (op === 'ajout') p.docs.push({ titre: '', url: '' }); if (op === 'suppr') p.docs.splice(Number(el.getAttribute('data-i')), 1);
+        prepSauver(o.n); rendre(); return true;
+      }
+      case 'mcquiz': { const nv = mesNiveauxQE(); if (!nv.length || !c) return true; const niv = nv.find(v => cyclesDe(c.tranche).indexOf(v) >= 0) || nv[0];
+        qeEdit = { niv: niv, theme: c.theme, ancienTheme: '', questions: [{ q: '', rep: ['', '', '', ''], bon: 0, expl: '', img: '', actif: true }] }; panneauQE(); return true; }
+      case 'mccherche': S.espaceEnc = 'section'; vue = S.vue = 'planning'; S.filtres.cherche = true; S.filtres.niveau = 'Tous'; sauver(); rendre(); window.scrollTo(0, 0); return true;
+      case 'mcvoirprep': voirPrepAutre(n); return true;
+      case 'mccopier': {
+        const cible = Number((document.getElementById('mcCible') || {}).value); if (!cible || !mcCopie) return true;
+        const x = prepEdit(cible); x.prep = Object.assign(prepVide(), JSON.parse(JSON.stringify(mcCopie))); x.prep.sequences.forEach(s => s.enc = ''); x.prep.materiel.forEach(m => m.ok = false); x.prep.lignes = []; x.prete = false;
+        prepSauver(cible); fermerPanneau(); S.mcOuvert = { n: cible, m: 'prep' }; sauver(); rendre(); window.scrollTo(0, 0); toast('Préparation copiée : adapte-la à ton cours.'); return true;
+      }
+      case 'mcutil': panneauUtilisation(); return true;
+      // Leaders
+      case 'leadpos': positionner(n, el.getAttribute('data-c') || ''); return true;
+      case 'leadvalider': { const nom = el.getAttribute('data-nom'); if (!confirm('Désigner ' + nom + ' comme leader de ce cours ?')) return true; designer(n, nom); return true; }
+      case 'leaddesigner': panneauDesigner(n); return true;
+      case 'leadselok': { const nom = (document.getElementById('leadSel') || {}).value; if (!nom) { toast('Choisis un encadrant.', true); return true; } designer(n, nom); return true; }
+      case 'leadrelance': panneauRelance(n); return true;
+      case 'leadrelok': {
+        const cible = (document.querySelector('input[name=relC]:checked') || {}).value || 'niveau', msg = (document.getElementById('relMsg') || {}).value || '';
+        const r = (LD().relance || {})[n]; if (r) r.le = new Date().toISOString();
+        fermerPanneau(); ajouterOp('leader.relancer', { n: n, cible: cible, message: msg.trim() }, 'Relance de l\'équipe (n° ' + n + ')'); return true;
+      }
+      case 'leadtous': leadTous = !leadTous; rendre(); return true;
+      case 'leadparams': panneauParamsLeaders(); return true;
+      case 'ldelai': { const b = document.getElementById('ldelai'); if (b) b.textContent = Math.min(60, Math.max(3, Number(b.textContent) + Number(el.getAttribute('data-d')))); return true; }
+      case 'interr': el.classList.toggle('on'); return true;
+      case 'leadparamsok': {
+        const p = { defauts: {}, delai: Number((document.getElementById('ldelai') || {}).textContent) || 14, relanceAuto: !!(document.getElementById('lrel') || { classList: { contains: () => false } }).classList.contains('on') };
+        NIVX.forEach(v => p.defauts[v] = (document.getElementById('ldef' + v) || {}).value || '');
+        if (S.data.leaders) { S.data.leaders.delai = p.delai; S.data.leaders.defauts = p.defauts; if (S.data.leaders.params) Object.assign(S.data.leaders.params, p); }
+        fermerPanneau(); ajouterOp('leaders.parametres', { params: p }, 'Paramètres des leaders'); return true;
+      }
+    }
+    return false;
+  }
+  function agirChangeMC(act, el) {
+    if (act === 'relcible') { document.querySelectorAll('.radio-c').forEach(l => l.classList.toggle('on', l.contains(el))); const b = document.getElementById('relOk'); if (b) b.textContent = 'Envoyer à ' + el.getAttribute('data-nb') + ' personne(s)'; return true; }
+    if (act === 'prepmode') {
+      document.querySelectorAll('.radio-c').forEach(l => l.classList.toggle('on', l.contains(el)));
+      if (S.data.leaders) { S.data.leaders.prepMode = el.value; if (S.data.leaders.params) S.data.leaders.params.prepMode = el.value; }
+      ajouterOp('leaders.parametres', { params: { prepMode: el.value } }, 'Préparation dans l\'appli : ' + (el.value === 'demandee' ? 'demandée' : 'facultative')); return true;
+    }
+    return false;
+  }
+
   function ouvrirPanneau(html) {
     document.documentElement.classList.add('panneau-ouvert');
     couche.innerHTML = '<div class="voile" data-act="fermervoile"><div class="panneau" role="dialog">' +
@@ -2594,6 +3180,8 @@
       ligne('UV', c.uv) + ligne('Objectifs', c.objectifs) + ligne('Matériel', c.materiel) + ligne('Justification', c.justification) +
       ligne('Commentaires', c.commentaire) + (c.valideLe ? ligne('Validé le', quand(c.valideLe)) : '') + '</dl>' +
       (h.length ? '<div class="btns">' + h.join('') + '</div>' : '') +
+      zoneLeader(c) +
+      (c.n && !c.envoi && c.statut === ST.VAL && (monRole(c) || aRole('PEDA')) && c.leader ? '<div class="btns"><button class="btn contour" data-act="mcprep" data-n="' + c.n + '">📋 ' + (monRole(c) === 'leader' ? 'Préparer ce cours' : 'Voir la préparation') + '</button></div>' : '') +
       blocJspJour(c) +
       (c.n && !c.envoi ? '<div class="btns"><button class="btn contour" data-act="pdffiche" data-n="' + c.n + '">📄 Fiche de cours (PDF)</button>' +
         (S.dataE && S.dataE.carnetQuestions && peutQuestionsCours(c) ? '<button class="btn contour" data-act="cqcours" data-n="' + c.n + '">💭 Questions pour le carnet (' +
@@ -2681,12 +3269,14 @@
 
   /* ---------- Actions (un seul gestionnaire pour tout) ---------- */
   async function agir(act, el) {
+    if ((S.data || act === 'theme' || act === 'nouveautes') && agirMC(act, el)) return;
     const n = el.getAttribute('data-n') ? Number(el.getAttribute('data-n')) : null;
     const o = ongletActif();
     switch (act) {
       case 'vue': vue = S.vue = el.getAttribute('data-v'); sauver(); selection.clear(); rendre(); window.scrollTo(0, 0); if (vue === 'notifs' || vue === 'accueil') marquerLu(); break;
-      case 'filtre': S.filtres[el.getAttribute('data-k')] = el.getAttribute('data-v'); sauver(); rendre(); break;
+      case 'filtre': S.filtres[el.getAttribute('data-k')] = el.getAttribute('data-v'); if (el.getAttribute('data-k') === 'periode') S.filtres.cherche = false; sauver(); rendre(); break;
       case 'mes': S.filtres.mes = !S.filtres.mes; sauver(); rendre(); break;
+      case 'cherche': S.filtres.cherche = !S.filtres.cherche; sauver(); rendre(); window.scrollTo(0, 0); break;
       case 'actualiser':
         derniereErreur = '';
         if (S.outbox.length) traiterFile();
@@ -3161,6 +3751,7 @@
         else if (a2 === 'jspvue') { vue = S.vue = 'jsp'; jspVue = el.getAttribute('data-v'); if (jspVue === 'carnets') { S.carnetVuAvant = S.carnetVu || ''; S.carnetVu = new Date().toISOString(); } sauver(); rendre(); window.scrollTo(0, 0); }
         else if (a2 === 'jspfiche') { vue = S.vue = 'jsp'; jspVue = 'fiche'; jspSel = el.getAttribute('data-id'); S.jspCycle = null; sauver(); rendre(); window.scrollTo(0, 0); }
         else if (a2 === 'detail') ouvrirDetail(Number(el.getAttribute('data-n')));
+        else if (a2 === 'mcprep' || a2 === 'mcutil') agirMC(a2, el);
         else if (a2 === 'soireedate') {
           const dt = el.getAttribute('data-date');
           if (S.soiree && S.soiree.date !== dt && soireeOccupee() && !confirm('La soirée du ' + dateLongue(S.soiree.date) + ' contient des saisies non envoyées : la fermer pour ouvrir celle du ' + dateLongue(dt) + ' ?')) break;
@@ -3383,6 +3974,7 @@
 
   /** Changements de listes (select avec data-act-change). */
   function agirChange(act, el) {
+    if (agirChangeMC(act, el)) return;
     const o = ongletActif();
     switch (act) {
       case 'prepdate': { const p = propositions(el.value || auj()); prep = { date: el.value || auj(), n: Math.max(1, Math.min(MAX_ONGLETS, p.niveaux.length)), niveaux: p.niveaux.slice() }; rendre(); break; }
@@ -3413,6 +4005,9 @@
   /** Saisie dans la fiche ou les présences : l'état est mis à jour et gardé sur l'appareil, sans redessiner l'écran. */
   function majChamp(ev) {
     const el = ev.target, d = el.dataset || {}, o = ongletActif();
+    if (d.pc) { majPrep(el, ev); return; }
+    if (d.pcm !== undefined && S.mcOuvert) { if (ev.type !== 'change') return; const x = prepEdit(S.mcOuvert.n), m = x.prep.materiel[Number(d.pcm)]; if (m) { m.ok = el.checked; prepSauver(S.mcOuvert.n); } return; }
+    if (d.mcq) { mcPrepQ = el.value; const r = document.getElementById('mcPrepRes'), t = document.createElement('div'); t.innerHTML = mcPreps(); if (r && t.querySelector('#mcPrepRes')) r.innerHTML = t.querySelector('#mcPrepRes').innerHTML; return; }
     if ((d.matq || d.archq || d.lvq || d.jspq || d.memoq) && ev.type !== 'input') return;
     if (d.lvq) { lvQ = el.value; const t = document.getElementById('lvTables'); if (t && o) t.innerHTML = tablesLivret(o); return; }
     if (d.habq) { habQ = el.value; const r = document.getElementById('habRes'), t = document.createElement('div'); t.innerHTML = habListeJsp(); if (r && t.querySelector('#habRes')) r.innerHTML = t.querySelector('#habRes').innerHTML; return; }

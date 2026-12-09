@@ -13,6 +13,15 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    /* v1.17 : apparence choisie sur cet appareil (Sombre par défaut), appliquée avant le premier affichage */
+    (function () {
+      var c = 'sombre'; try { c = localStorage.getItem('appliJSP.theme') || 'sombre'; } catch (e) { }
+      var t = c === 'auto' ? (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'clair' : 'sombre') : c;
+      document.documentElement.setAttribute('data-theme', t);
+      var m = document.querySelector('meta[name=theme-color]'); if (m) m.setAttribute('content', t === 'sombre' ? '#991B1B' : '#B91C1C');
+    })();
+  </script>
 </head>
 <body>
   <div id="app">
