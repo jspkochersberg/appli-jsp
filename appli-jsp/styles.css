@@ -416,3 +416,25 @@ details.bloc > summary { cursor: pointer; }
 .bandeau-apercu .btn { background: #fff; color: #4C1D95; padding: 5px 12px; min-height: 0; font-size: 13px; flex: none; }
 .petit-b { padding: 5px 10px; min-height: 0; font-size: 13px; }
 details.ent summary .statut { margin-left: 6px; }
+
+/* ----- v1.15 ----- */
+.cloche { flex: none; position: relative; width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(255,255,255,.14); color: var(--blanc); font-size: 19px; padding: 0; cursor: pointer; }
+.cloche.actif { background: rgba(255,255,255,.28); }
+.cloche .compte { position: absolute; top: -4px; right: -6px; margin: 0; background: var(--blanc); color: var(--rouge); font-weight: 700; }
+.notif-e { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; width: 100%; font-weight: 600; }
+.notif-e.lu { font-weight: 400; opacity: .7; }
+.etat-auto .statut { white-space: normal; }
+.fonc-l { display: grid; gap: 6px; }
+.fonc { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--bord); padding: 4px 0; }
+.fonc select { max-width: 55%; }
+.qs-q { border: 1px solid var(--bord); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
+.qs-c { display: flex; align-items: center; gap: 8px; }
+.qs-c input[type=radio] { flex: none; width: 22px; height: 22px; }
+.qs-c input:not([type=radio]) { flex: 1; }
+.quiz-r.choisi { border-color: var(--rouge); background: var(--rouge-clair); font-weight: 700; }
+.lignes-c { margin-top: 10px; border-top: 1px solid var(--bord); padding-top: 6px; }
+.lignes-c summary { cursor: pointer; font-weight: 600; }
+.cq-aide ul { margin: 6px 0 0; padding-left: 20px; }
+.cq-aide li { margin: 2px 0; }
+.qs-c, .qs-c input:not([type=radio]) { font-size: 16px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--encre); }
+.qs-c input[type=radio] { accent-color: var(--rouge); }
