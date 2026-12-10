@@ -652,3 +652,16 @@ html[data-theme="sombre"] .seg button.on { background: #E8EAED; color: #0F1115; 
 .frise { display: flex; gap: 2px; margin-top: 4px; } .frise i { width: 7px; height: 7px; border-radius: 2px; background: var(--bord); } .frise i.on { background: #10B981; }
 .cx-l .statut { flex: none; white-space: nowrap; }
 .perf-l { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--bord); padding: 6px 0; font-size: 14px; } .perf-l small { color: var(--gris); }
+
+/* v1.19 — Banque de questions et entraînement libre */
+.quiz-libre { border: 2px solid var(--rouge) !important; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.quiz-libre .quiz-ic { font-size: 30px; } .quiz-libre .corps { flex: 1; min-width: 180px; } .quiz-libre .btn { flex: 1 1 100%; text-align: center; }
+.charge { opacity: .6; pointer-events: none; }
+.banque-imp { border: 2px solid var(--rouge); }
+.qb-l { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-top: 1px solid var(--bord); background: none; padding: 9px 0; text-align: left; color: var(--encre); }
+.qb-q { flex: 1; min-width: 0; font-size: 14px; } .qb-q small { display: block; color: var(--gris); font-size: 12px; }
+.qb-c .qb-t { margin: 6px 0; font-size: 16px; line-height: 1.35; }
+.qb-r { font-size: 14px; padding: 3px 0; color: var(--gris); } .qb-r b { display: inline-block; width: 18px; color: var(--encre); }
+.qb-r.bon { color: var(--vert); font-weight: 700; }
+.qb-e { border-left: 3px solid var(--bord); padding-left: 8px; margin-top: 6px; font-size: 13px; color: var(--gris); }
+.qb-c .lead-b .btn { flex: 1 1 90px; padding: 7px 8px; }

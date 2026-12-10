@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.18 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.19 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -101,6 +101,8 @@
     if (!S.data) return;
     if (rep.cours) S.data.cours = rep.cours;
     if (rep.leaders) S.data.leaders = rep.leaders;
+    if (rep.banque && S.dataE) S.dataE.quizBanque = rep.banque;
+    if (op && op.action === 'quiz.importer' && rep.erreurs && rep.erreurs.length) setTimeout(() => ouvrirPanneau('<h2>Lignes à corriger</h2><p class="petit">Corrige-les dans l\'onglet « Import quiz », puis touche à nouveau « Intégrer ».</p>' + rep.erreurs.map(x => '<div class="petit">• ' + esc(x) + '</div>').join('') + '<div class="btns"><button class="btn principal" data-act="fermer">OK</button></div>'), 300);
     if (op && op.action === 'prep.enregistrer') prepEnregistree(op);
     if (rep.notifs) { S.data.notifs = rep.notifs; S.notifsSuppr = (S.notifsSuppr || []).filter(id => rep.notifs.some(n => n.id === id)); }
     if (rep.delegations) S.data.delegations = rep.delegations;
@@ -1757,7 +1759,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.11.0', fiche: '1.8.0', eval: '1.12.0', hab: '1.4.0' };
+  const VERSIONS_API = { planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -1975,6 +1977,7 @@
       faits.map(k => '<div class="deleg"><div>' + esc(k.slice(k.indexOf('|') + 1)) + ' <span class="badge">' + esc(k.split('|')[0]) + '</span></div><div class="petit">' + f[k].nb + ' fois · ' + dFr(f[k].der) + '</div></div>').join('') + '</div>';
   }
   function vueQuizEnc() {
+    if (qrel) return vueRelecture();
     const E = S.dataE, Q = E.quiz || { themes: [], questions: [], stat: {}, faits: {}, erreurs: [] }, peda = E.droitsLivret && E.droitsLivret.report, nivs = niveauxSuivis();
     const QE = E.quizEdition || [], editable = (niv, th) => QE.some(q => q.niv === niv && q.theme === th);
     const enPrep = []; QE.forEach(q => { const k = q.niv + '|' + q.theme; if (Q.themes.indexOf(k) < 0 && enPrep.indexOf(k) < 0) enPrep.push(k); });
@@ -1987,13 +1990,13 @@
       const cible = actifs.filter(j => niv === 'TOUS' || j.niveau === niv), faits = cible.filter(j => (Q.faits[j.id] || {})[k]);
       const rates = qs.map(q => ({ q: q, s: Q.stat[q.id] || [0, 0] })).filter(x => x.s[1] >= 2 && x.s[0] / x.s[1] >= 0.3).sort((a, b) => b.s[0] / b.s[1] - a.s[0] / a.s[1]).slice(0, 3);
       return '<div class="bloc"><div class="bloc-tete"><h3>' + esc(th) + '</h3><span class="badge">' + esc(niv === 'TOUS' ? 'Tous' : niv) + '</span>' +
-        (editable(niv, th) ? '<button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(th) + '">Modifier</button>' : '') + '</div><div class="petit">' + qs.length + ' question(s) · fait par ' + faits.length + ' JSP sur ' + cible.length + (niv === 'TOUS' ? '' : ' en ' + niv) + '</div>' +
+        (editable(niv, th) ? '<button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(th) + '">Modifier</button>' : '') + '</div><div class="petit">' + ((Q.nb || {})[k] || qs.length) + ' question(s) · fait par ' + faits.length + ' JSP sur ' + cible.length + (niv === 'TOUS' ? '' : ' en ' + niv) + '</div>' +
         (rates.length ? '<div class="ent-c"><b>Les plus ratées</b>' + rates.map(x => '<div class="petit">• ' + esc(x.q.q) + ' — <b>' + Math.round(100 * x.s[0] / x.s[1]) + ' %</b> d\'erreurs (' + x.s[1] + ' réponses) · bonne réponse : ' + esc(x.q.bonne) + '</div>').join('') + '</div>' : '') +
         (cible.length ? '<details><summary class="petit">Qui l\'a fait ?</summary><div class="petit">✅ ' + (faits.map(nomJsp).join(', ') || 'personne') + '</div><div class="petit">⬜ ' + (cible.filter(j => faits.indexOf(j) < 0).map(nomJsp).join(', ') || 'personne') + '</div></details>' : '') + '</div>';
     }).join('');
     const prep = enPrep.length ? '<div class="bloc"><h3>En préparation (aucune question active)</h3>' + enPrep.map(k => { const niv = k.split('|')[0], th = k.slice(k.indexOf('|') + 1);
       return '<div class="prog-l"><div>' + esc(th) + ' <span class="badge">' + esc(niv === 'TOUS' ? 'Tous' : niv) + '</span></div><button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(th) + '">Modifier</button></div>'; }).join('') + '</div>' : '';
-    return (mesNiveauxQE().length ? '<div class="btns"><button class="btn principal" data-act="qenouveau">＋ Nouveau quiz d\'entraînement</button></div>' : '') +
+    return blocBanque() + (mesNiveauxQE().length ? '<div class="btns"><button class="btn principal" data-act="qenouveau">＋ Nouveau quiz d\'entraînement</button></div>' : '') +
       '<p class="petit">Les quiz d\'entraînement servent aux JSP à réviser seuls, autant de fois qu\'ils veulent (score vu par eux seuls). Le thème du quiz reprend celui du planning : la fiche mémo s\'affiche alors à côté.</p>' +
       err + (h || '<div class="vide">Aucun quiz actif pour l\'instant.</div>') + prep + (peda ? aide : '');
   }
@@ -2410,6 +2413,7 @@
   /** Quiz proposés au JSP : son niveau d'abord, puis les niveaux d'avant, puis « pour tous ». */
   function quizDispo(D) {
     const Q = D.quiz || { questions: [], res: {} }, par = {};
+    if (Q.themes) Q.themes.forEach(t => { par[t.niv + '|' + t.theme] = { niv: t.niv, theme: t.theme, nb: t.nb }; }); // v1.19 : liste des quiz sans les questions
     (Q.questions || []).forEach(q => { const k = q.niv + '|' + q.theme; (par[k] = par[k] || { niv: q.niv, theme: q.theme, nb: 0 }).nb++; });
     const rang = n => n === D.jsp.niveau ? 0 : n === 'TOUS' ? 9 : 5 - +n.slice(3);
     return Object.keys(par).map(k => Object.assign(par[k], { res: (Q.res || {})[k] })).sort((a, b) => rang(a.niv) - rang(b.niv) || a.theme.localeCompare(b.theme, 'fr', { numeric: true }));
@@ -2424,7 +2428,7 @@
       h += '<button class="carte quiz-c" data-act="qgo" data-niv="' + esc(x.niv) + '" data-th="' + esc(x.theme) + '"><span class="quiz-ic">' + (parfait ? '💯' : r ? '🧠' : '✨') + '</span><div class="corps"><b>' + esc(x.theme) + '</b><div class="petit">' +
         Math.min(x.nb, 10) + ' question(s) · ' + (r ? 'meilleur score ' + r.meilleur + '/' + r.sur + (r.nb > 1 ? ' (' + r.nb + ' essais)' : '') : 'pas encore fait') + '</div></div></button>';
     });
-    return '<p class="petit">Révise à ton rythme : tu peux refaire un quiz autant de fois que tu veux. Ton score n\'est vu que par toi.</p>' + h;
+    return '<p class="petit">Révise à ton rythme : tu peux refaire un quiz autant de fois que tu veux. Ton score n\'est vu que par toi.</p>' + blocsLibre(D) + h;
   }
   function demarrerQuiz(D, niv, theme) {
     const l = ((D.quiz && D.quiz.questions) || []).filter(q => q.niv === niv && q.theme === theme);
@@ -2439,9 +2443,9 @@
       return '<div class="bloc quiz-fin"><div class="quiz-score">' + (pc === 1 ? '💯' : pc >= .7 ? '👏' : '💪') + '<b>' + bon + ' / ' + n + '</b></div><h3>' + esc(Z.theme) + '</h3>' +
         '<p>' + (pc === 1 ? 'Sans faute, bravo !' : pc >= .7 ? 'Très bien ! Encore un petit effort pour le sans-faute.' : 'Continue : relis la fiche mémo et recommence, tu vas progresser.') + '</p>' +
         (rates.length ? '<h3>À retenir</h3>' + rates.map(q => '<div class="ligne-j"><div>' + esc(q.q) + '</div><div class="txt-vert"><b>✔ ' + esc(q.rep.find(r => r.ok).t) + '</b></div>' + (q.expl ? '<div class="petit">' + texteBr(q.expl) + '</div>' : '') + '</div>').join('') : '') +
-        '<div class="btns-l">' + boutonMemo(memoPour(D, Z.theme)) + '</div>' +
+        (Z.mode === 'theme' || !Z.mode ? '<div class="btns-l">' + boutonMemo(memoPour(D, Z.theme)) + '</div>' : '') +
         (lectureSeule() ? '<p class="petit">Aperçu : résultat non enregistré.</p>' : '') +
-        '<div class="btns"><button class="btn principal" data-act="qgo" data-niv="' + esc(Z.niv) + '" data-th="' + esc(Z.theme) + '">Recommencer</button><button class="btn contour" data-act="qfin">Autres quiz</button></div></div>';
+        '<div class="btns"><button class="btn principal" data-act="' + (Z.mode === 'libre' ? 'qlibre' : Z.mode === 'erreurs' ? 'qerreurs' : 'qgo') + '" data-niv="' + esc(Z.niv) + '" data-th="' + esc(Z.theme) + '">' + (Z.mode === 'libre' ? 'Encore 10 questions' : 'Recommencer') + '</button><button class="btn contour" data-act="qfin">Autres quiz</button></div></div>';
     }
     const q = Z.qs[Z.i], c = Z.choix;
     return '<div class="quiz-tete"><button class="btn lien" data-act="qfin">✕ Arrêter</button><span class="petit">' + esc(Z.theme) + ' · ' + (Z.i + 1) + ' / ' + n + '</span></div>' +
@@ -2458,6 +2462,7 @@
     D.quiz = D.quiz || { questions: [], res: {} }; D.quiz.res = D.quiz.res || {};
     const r = D.quiz.res[k] = D.quiz.res[k] || { meilleur: 0, sur: 0, nb: 0, der: '' };
     r.nb++; r.der = auj(); if (!r.sur || bon / Z.qs.length >= r.meilleur / r.sur) { r.meilleur = bon; r.sur = Z.qs.length; }
+    if (Z.mode === 'erreurs' && D.quiz.nbErreurs) D.quiz.nbErreurs = Math.max(0, D.quiz.nbErreurs - bon);
     ajouterOp('espace.quiz', { niv: Z.niv, theme: Z.theme, poses: Z.qs.map(q => q.id), rates: Z.rates.slice() }, 'Quiz « ' + Z.theme + ' »', 'eval');
   }
   function espaceReviser(D) {
@@ -2632,7 +2637,7 @@
   /* =====================================================================
    * v1.17 — NOUVEAUTÉS DE LA VERSION (s'ouvre une fois par personne et par version, même sur la tablette partagée)
    * ===================================================================== */
-  const NOUV_V = '1.18', CLE_NOUV = 'appliJSP.nouveautes';
+  const NOUV_V = '1.19', CLE_NOUV = 'appliJSP.nouveautes';
   let nouvMontre = false;
   function nouvQui() { return S.mode === 'jsp' ? (S.espace && S.espace.jsp ? 'j' + (S.espace.jsp.id || S.espace.jsp.prenom) : '') : (S.data && S.data.user ? 'u' + S.data.user.id : ''); }
   function nouvLu() { try { return JSON.parse(localStorage.getItem(CLE_NOUV) || '{}'); } catch (e) { return {}; } }
@@ -2646,21 +2651,14 @@
   function voirNouveautes() {
     const jsp = S.mode === 'jsp', peda = !jsp && aRole('PEDA');
     const it = (ic, t, d) => '<div class="nv-i"><span class="nv-ic">' + ic + '</span><div><b>' + t + '</b><div class="petit">' + d + '</div></div></div>';
-    const niv = !jsp && aRole('NIV') && !peda;
     const l = jsp ? [
-      it('⚡', 'Une appli plus rapide', 'Ton Espace s\'ouvre tout de suite depuis ton téléphone et se met à jour en arrière-plan.')
+      it('🎲', 'Entraînement libre', 'Dans <b>Réviser</b> : 10 questions au hasard sur tout ce que tu as vu. Les questions que tu as ratées reviennent plus souvent.'),
+      it('🔁', 'Revoir mes erreurs', 'Un quiz fait uniquement des questions que tu as ratées, pour les retravailler jusqu\'à les réussir.')
     ] : [
-      it('🏠', 'Accueil plus clair', 'Les <b>Notifications</b> passent avant le <b>À faire</b>. Chaque partie se replie ou se développe d\'une touche ; repliée, son nombre reste visible.'),
-      it('📱', 'Bandeau du haut', 'La bascule « Section | Mes cours » est plus petite, sous le titre : « JSP Truchtersheim » tient sur une ligne.'),
-      it('⚡', 'Une appli plus rapide', 'Elle s\'ouvre tout de suite depuis ton téléphone, et les 4 parties de l\'appli se chargent en même temps.')
+      it('🎲', 'Quiz d\'entraînement : entraînement libre', 'Les JSP ont maintenant un « Entraînement libre » (10 questions au hasard sur leur niveau et ceux d\'avant, en insistant sur leurs erreurs) et « Revoir mes erreurs ».')
     ].concat(peda ? [
-      it('📰', 'Fil d\'activité', 'Tout ce que font les JSP (quiz, fiches mémo, carnet, ressenti, tenue, connexions) et les encadrants (présences, livret, fiche, quiz, APC…). Depuis l\'Accueil : « Tout voir dans Activité ».'),
-      it('🔔', 'Ce qui me prévient', 'Tu reçois tout par défaut. Type par type : 🔔 notification, « Fil » seulement, ou « — ». Profil ▸ Activité.'),
-      it('👋', 'Connexions des JSP', 'Onglet JSP ▸ « Connexions » : qui ouvre son Espace, quand, et à quelle fréquence.'),
-      it('✅', 'À valider', 'Touche le haut d\'une carte de leader pour voir le cours. Les paramètres des leaders restent dans Profil.'),
-      it('⏱️', 'Temps de chargement', 'Profil ▸ Santé de l\'appli : le temps de chargement de chaque partie, mesuré sur ton appareil.')
-    ] : niv ? [
-      it('📰', 'L\'activité de tes JSP', 'Tu es prévenu(e) de ce que font les JSP de tes niveaux : quiz, fiches mémo, carnet, ressenti, tenue, connexions. Réglages dans Profil ▸ Activité.')
+      it('📥', 'Intégrer des questions d\'un coup', 'JSP ▸ Quiz d\'entraînement : quand un onglet « Import quiz » est dans le Sheet du livret, un bouton « Intégrer » ajoute toutes ses questions « À relire ». Les doublons sont ignorés.'),
+      it('📚', 'Relire et activer', 'La « Banque de questions » liste les thèmes. Dans un thème : ✓ Activer, ✏️ Modifier, ✕ Rejeter, ou « Activer les restantes ». Les JSP ne voient que les questions activées.')
     ] : []);
     ouvrirPanneau('<h2>✨ Nouveautés de la version ' + NOUV_V + '</h2><p class="petit">Ce qui change pour toi avec cette mise à jour.</p><div class="nv">' + l.join('') + '</div>' +
       '<div class="btns"><button class="btn principal" data-act="fermer">C\'est parti !</button></div><p class="petit" style="text-align:center">Tu retrouves cette fenêtre dans ' + (jsp ? '« Moi »' : 'Profil') + '.</p>');
@@ -2959,7 +2957,7 @@
     const Q = S.dataE && S.dataE.quiz, qk = Q ? Q.themes.filter(k => k.slice(k.indexOf('|') + 1) === c.theme) : [], nvQE = typeof mesNiveauxQE === 'function' ? mesNiveauxQE() : [];
     const nbCQ = S.dataE && S.dataE.carnetQuestions ? S.dataE.carnetQuestions.filter(q => q.portee === 'COURS' && q.date === c.date && q.niveaux.some(x => cyclesDe(c.tranche).indexOf(x) >= 0)).length : 0;
     const res = '<div class="bloc prep-s" id="prep4"><h3><span class="num">4</span>Ressources</h3>' +
-      qk.map(k => { const niv = k.split('|')[0], nq = Q.questions.filter(q => q.niv === niv && q.theme === c.theme).length; return '<div class="res-l"><span>🧠 Quiz d\'entraînement « ' + esc(c.theme) + ' » <span class="petit">· ' + esc(niv === 'TOUS' ? 'tous' : niv) + ' · ' + nq + ' questions</span></span>' + (nvQE.indexOf(niv) >= 0 ? '<button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(c.theme) + '">Modifier</button>' : '') + '</div>'; }).join('') +
+      qk.map(k => { const niv = k.split('|')[0], nq = (Q.nb || {})[k] || (Q.questions || []).filter(q => q.niv === niv && q.theme === c.theme).length; return '<div class="res-l"><span>🧠 Quiz d\'entraînement « ' + esc(c.theme) + ' » <span class="petit">· ' + esc(niv === 'TOUS' ? 'tous' : niv) + ' · ' + nq + ' questions</span></span>' + (nvQE.indexOf(niv) >= 0 ? '<button class="btn lien" data-act="qemodif" data-niv="' + esc(niv) + '" data-th="' + esc(c.theme) + '">Modifier</button>' : '') + '</div>'; }).join('') +
       (!qk.length && nvQE.length ? '<div class="res-l"><span>🧠 Quiz d\'entraînement sur ce thème</span><button class="btn lien" data-act="mcquiz" data-n="' + c.n + '">＋ Créer</button></div>' : '') +
       (S.dataE && S.dataE.carnetQuestions && peutQuestionsCours(c) ? '<div class="res-l"><span>💭 Questions pour le carnet <span class="petit">· ' + nbCQ + '</span></span><button class="btn lien" data-act="cqcours" data-n="' + c.n + '">＋ Ajouter</button></div>' : '') +
       '<div class="petit" style="margin-top:10px"><b>Documents (Drive, vidéo…)</b></div>' + p.docs.map((d, i) => '<div class="doc-l"><input data-pc="doc" data-i="' + i + '" data-k="titre" value="' + esc(d.titre) + '" placeholder="Titre"><input type="url" data-pc="doc" data-i="' + i + '" data-k="url" value="' + esc(d.url) + '" placeholder="https://…"><button data-act="mcdoc" data-op="suppr" data-i="' + i + '" aria-label="Retirer">✕</button></div>').join('') +
@@ -3312,6 +3310,149 @@
     return false;
   }
 
+
+  /* =====================================================================
+   * v1.19 — BANQUE DE QUESTIONS : intégrer un import, relire et activer ; côté JSP, entraînement libre et erreurs
+   * ===================================================================== */
+  let qChargement = false;
+  /** Côté JSP : les 10 questions sont tirées par le serveur au moment de jouer (thème, libre, erreurs). */
+  async function tirerQuiz(mode, niv, theme) {
+    const D = ED(); if (!D) return;
+    if (!navigator.onLine) { toast('Il faut du réseau pour lancer un quiz.', true); return; }
+    if (qChargement) return; qChargement = true;
+    const b = document.querySelector('[data-act="' + (mode === 'theme' ? 'qgo' : mode === 'libre' ? 'qlibre' : 'qerreurs') + '"]'); if (b) { b.disabled = true; b.classList.add('charge'); }
+    try {
+      const r = await appel('espace.quiz.tirer', { mode: mode, niv: niv, theme: theme }, 'eval');
+      if (!r.ok) { toast(r.erreur, true); return; }
+      const nv = mode === 'libre' ? 'LIBRE' : mode === 'erreurs' ? 'ERREURS' : niv, th = mode === 'libre' ? 'Entraînement libre' : mode === 'erreurs' ? 'Revoir mes erreurs' : theme;
+      quiz = { niv: nv, theme: th, mode: mode, i: 0, choix: null, rates: [], fini: false,
+        qs: r.qs.map(q => { const rep = q.rep.map((t, k) => ({ t: t, ok: k === q.bon })).filter(x => String(x.t).trim()); return { id: q.id, q: q.q, img: q.img, expl: q.expl, th: q.theme, rep: rep.some(x => /toutes|aucune|les deux/i.test(x.t)) ? rep : melanger(rep) }; }) };
+      rafraichirEspace(); if (!apercu) window.scrollTo(0, 0);
+    } catch (e) { toast(e.message, true); }
+    finally { qChargement = false; if (b) { b.disabled = false; b.classList.remove('charge'); } }
+  }
+  function blocsLibre(D) {
+    const Q = D.quiz || {}, R = Q.res || {}, l = R['LIBRE|Entraînement libre'], nE = Q.nbErreurs || 0;
+    if (!(Q.themes || []).length) return '';
+    const niv = D.jsp.niveau, avant = NIVX.filter(n => NIVX.indexOf(n) <= NIVX.indexOf(niv));
+    return '<button class="carte quiz-libre" data-act="qlibre"><span class="quiz-ic">🎲</span><div class="corps"><b>Entraînement libre</b><div class="petit">10 questions au hasard sur tout ce que tu as vu (' + esc(avant.join(', ')) + '). Les questions ratées reviennent plus souvent.' +
+      (l ? ' · meilleur score ' + l.meilleur + '/' + l.sur : '') + '</div></div><span class="btn principal">C\'est parti !</span></button>' +
+      (nE ? '<button class="carte quiz-c" data-act="qerreurs"><span class="quiz-ic">🔁</span><div class="corps"><b>Revoir mes erreurs</b><div class="petit">' + nE + ' question' + (nE > 1 ? 's' : '') + ' ratée' + (nE > 1 ? 's' : '') + ' à retravailler</div></div></button>' : '') +
+      '<div class="mois">Par thème</div>';
+  }
+
+  /* ----- Responsable pédagogique : banque de questions ----- */
+  let qrel = null;
+  function blocBanque() {
+    const B = S.dataE && S.dataE.quizBanque; if (!B) return '';
+    const imp = B.import ? '<div class="bloc banque-imp"><div class="ligne-haut"><span style="font-size:28px">📥</span><div style="flex:1"><b>' + B.import.n + ' question' + (B.import.n > 1 ? 's' : '') + ' prête' + (B.import.n > 1 ? 's' : '') + ' à intégrer</b>' +
+      '<div class="petit">Onglet « Import quiz » du Sheet du livret · ' + Object.keys(B.import.niveaux).sort().map(n => n + ' : ' + B.import.niveaux[n]).join(' · ') + ' · ' + B.import.themes + ' thème(s)</div></div></div>' +
+      '<div class="btns"><button class="btn principal" data-act="qbimport">Intégrer les ' + B.import.n + ' questions</button></div>' +
+      '<p class="petit">Elles arrivent « À relire » : aucun JSP ne les voit avant que tu les actives. Les questions déjà présentes (même texte) sont ignorées. L\'onglet d\'import est ensuite supprimé.</p></div>' : '';
+    if (!B.themes.length) return imp;
+    const l = B.themes.slice().sort((a, b) => (b.relire ? 1 : 0) - (a.relire ? 1 : 0) || a.niv.localeCompare(b.niv) || a.theme.localeCompare(b.theme, 'fr'));
+    return imp + '<details class="bloc"' + (B.relire ? ' open' : '') + '><summary><b>📚 Banque de questions</b> · <span class="statut attente">' + B.relire + ' à relire</span> <span class="statut valide">' + B.actives + ' active(s)</span>' + (B.rejetees ? ' <span class="statut brouillon">' + B.rejetees + ' rejetée(s)</span>' : '') + '</summary>' +
+      l.map(t => { const tot = t.relire + t.actives + t.rejetees || 1;
+        return '<button class="qb-l" data-act="qbtheme" data-niv="' + esc(t.niv) + '" data-th="' + esc(t.theme) + '"><span class="qb-q"><b>' + esc(t.niv) + '</b> · ' + esc(t.theme) +
+          '<small>' + [t.relire ? t.relire + ' à relire' : '', t.actives ? t.actives + ' active(s)' : '', t.rejetees ? t.rejetees + ' rejetée(s)' : ''].filter(String).join(' · ') + '</small>' +
+          '<span class="mc-av"><span style="width:' + Math.round(100 * (t.actives + t.rejetees) / tot) + '%"></span></span></span><span class="act-f">›</span></button>'; }).join('') + '</details>';
+  }
+  async function ouvrirRelecture(niv, theme) {
+    if (!navigator.onLine) { toast('Il faut du réseau pour relire les questions.', true); return; }
+    qrel = { niv: niv, theme: theme, liste: null }; rendre(); window.scrollTo(0, 0);
+    try { const r = await appel('quiz.relecture', { niv: niv, theme: theme }, 'eval'); if (r.ok) qrel.liste = r.questions; else { toast(r.erreur, true); qrel = null; } }
+    catch (e) { toast(e.message, true); qrel = null; }
+    rendre();
+  }
+  function vueRelecture() {
+    const R = qrel, l = R.liste;
+    const tete = '<button class="btn lien" data-act="qbretour">‹ Quiz d\'entraînement</button><h2 class="titre-vue">' + esc(R.niv) + ' · ' + esc(R.theme) + '</h2>';
+    if (!l) return tete + '<div class="vide">Chargement des questions…</div>';
+    const nr = l.filter(q => q.etat === 'relire').length, faites = l.length - nr;
+    const carte = (q, i) => {
+      const reps = q.rep.map((t, k) => t.trim() ? '<div class="qb-r' + (k === q.bon ? ' bon' : '') + '"><b>' + 'ABCD'.charAt(k) + '</b> ' + esc(t) + (k === q.bon ? ' ✓' : '') + '</div>' : '').join('');
+      const et = { relire: ['attente', 'À relire'], active: ['valide', '✓ Activée'], rejetee: ['brouillon', '✕ Rejetée'], inactive: ['brouillon', 'Inactive'] }[q.etat];
+      const b = q.etat === 'relire' ? '<button class="btn vert" data-act="qbact" data-id="' + esc(q.id) + '" data-s="active">✓ Activer</button><button class="btn contour" data-act="qbmodif" data-id="' + esc(q.id) + '">✏️ Modifier</button><button class="btn contour" data-act="qbact" data-id="' + esc(q.id) + '" data-s="rejetee">✕ Rejeter</button>'
+        : q.etat === 'active' ? '<button class="btn contour" data-act="qbmodif" data-id="' + esc(q.id) + '">✏️ Modifier</button><button class="btn contour" data-act="qbact" data-id="' + esc(q.id) + '" data-s="rejetee">Retirer</button>'
+        : '<button class="btn contour" data-act="qbact" data-id="' + esc(q.id) + '" data-s="relire">Remettre à relire</button>';
+      return '<div class="bloc qb-c"><div class="ligne-haut"><span class="petit">Question ' + (i + 1) + ' / ' + l.length + (q.lid ? ' · ligne ' + esc(q.lid) : '') + '</span><span class="statut ' + et[0] + '">' + et[1] + '</span></div>' +
+        '<h3 class="qb-t">' + texteBr(q.q) + '</h3>' + reps + (q.expl ? '<div class="qb-e">💡 ' + texteBr(q.expl) + '</div>' : '') + '<div class="lead-b">' + b + '</div></div>';
+    };
+    const ordre = l.map((q, i) => ({ q: q, i: i })).sort((a, b) => (a.q.etat === 'relire' ? 0 : 1) - (b.q.etat === 'relire' ? 0 : 1) || a.i - b.i);
+    return tete + '<div class="bloc"><div class="ligne-haut" style="justify-content:space-between"><div style="flex:1"><b>' + faites + ' / ' + l.length + ' relue' + (faites > 1 ? 's' : '') + '</b><div class="mc-av"><span style="width:' + Math.round(100 * faites / (l.length || 1)) + '%"></span></div></div>' +
+      (nr ? '<button class="btn principal" data-act="qbtous">Activer les ' + nr + ' restante' + (nr > 1 ? 's' : '') + '</button>' : '<span class="statut valide">Thème relu ✓</span>') + '</div>' +
+      '<p class="petit">« Activer les restantes » ne touche que les questions encore à relire. Une question rejetée reste dans le Sheet, marquée « Rejetée », et ne reviendra pas à la prochaine intégration.</p></div>' +
+      ordre.map(x => carte(x.q, x.i)).join('');
+  }
+  function panneauQB(id) {
+    const q = qrel && qrel.liste && qrel.liste.find(x => x.id === id); if (!q) return;
+    ouvrirPanneau('<h2>Modifier la question</h2><div class="petit">' + esc(qrel.niv) + ' · ' + esc(qrel.theme) + '</div><div class="champs" id="fQB">' +
+      '<div class="champ large"><label>Question</label><textarea id="qbQ" rows="3">' + esc(q.q) + '</textarea></div>' +
+      [0, 1, 2, 3].map(k => '<div class="champ large"><label><input type="radio" name="qbB" value="' + k + '"' + (k === q.bon ? ' checked' : '') + '> Réponse ' + 'ABCD'.charAt(k) + (k === q.bon ? ' (bonne)' : '') + '</label><input id="qbR' + k + '" value="' + esc(q.rep[k] || '') + '"></div>').join('') +
+      '<div class="champ large"><label>Explication</label><textarea id="qbE" rows="2">' + esc(q.expl) + '</textarea></div></div>' +
+      '<p class="petit">Coche la bonne réponse. Les réponses sont mélangées pour les JSP.</p>' +
+      '<div class="btns"><button class="btn vert" data-act="qbmodifok" data-id="' + esc(id) + '" data-a="1">Enregistrer et activer</button><button class="btn contour" data-act="qbmodifok" data-id="' + esc(id) + '">Enregistrer</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
+  }
+  function majBanqueLocale(ids, etat) {
+    const B = S.dataE && S.dataE.quizBanque; if (!B || !qrel) return;
+    const t = B.themes.find(x => x.niv === qrel.niv && x.theme === qrel.theme); if (!t) return;
+    const l = qrel.liste || []; t.relire = l.filter(q => q.etat === 'relire').length; t.actives = l.filter(q => q.etat === 'active').length; t.rejetees = l.filter(q => q.etat === 'rejetee').length;
+    B.relire = B.themes.reduce((a, x) => a + x.relire, 0); B.actives = B.themes.reduce((a, x) => a + x.actives, 0); B.rejetees = B.themes.reduce((a, x) => a + x.rejetees, 0);
+  }
+  function agirV119(act, el) {
+    switch (act) {
+      case 'qgo': tirerQuiz('theme', el.getAttribute('data-niv'), el.getAttribute('data-th')); return true;
+      case 'qlibre': tirerQuiz('libre'); return true;
+      case 'qerreurs': tirerQuiz('erreurs'); return true;
+    }
+    if (!S.dataE) return false;
+    switch (act) {
+      case 'qbimport': {
+        const B = S.dataE.quizBanque; if (!B || !B.import) return true;
+        if (!confirm('Intégrer ' + B.import.n + ' questions « À relire » dans les quiz d\'entraînement ?')) return true;
+        B.import = null; ajouterOp('quiz.importer', {}, 'Intégration des questions importées', 'eval'); return true;
+      }
+      case 'qbtheme': ouvrirRelecture(el.getAttribute('data-niv'), el.getAttribute('data-th')); return true;
+      case 'qbretour': qrel = null; rendre(); window.scrollTo(0, 0); return true;
+      case 'qbact': {
+        const id = el.getAttribute('data-id'), s = el.getAttribute('data-s'), q = qrel && qrel.liste.find(x => x.id === id); if (!q) return true;
+        q.etat = s; majBanqueLocale(); rendre();
+        ajouterOp('quiz.statut', { ids: [id], statut: s }, (s === 'active' ? 'Activation' : s === 'rejetee' ? 'Rejet' : 'Remise à relire') + ' d\'une question (' + qrel.theme + ')', 'eval'); return true;
+      }
+      case 'qbtous': {
+        const l = qrel.liste.filter(q => q.etat === 'relire'); if (!l.length) return true;
+        if (!confirm('Activer les ' + l.length + ' questions encore à relire de « ' + qrel.theme + ' » ?')) return true;
+        l.forEach(q => { if (q.rep.filter(r => String(r).trim()).length >= 2 && q.bon >= 0 && String(q.rep[q.bon] || '').trim()) q.etat = 'active'; }); majBanqueLocale(); rendre();
+        ajouterOp('quiz.statut', { niv: qrel.niv, theme: qrel.theme, tous: true, statut: 'active' }, 'Activation du thème « ' + qrel.theme + ' »', 'eval'); return true;
+      }
+      case 'qbmodif': panneauQB(el.getAttribute('data-id')); return true;
+      case 'qbmodifok': {
+        const id = el.getAttribute('data-id'), q = qrel && qrel.liste.find(x => x.id === id); if (!q) return true;
+        const v = i => (document.getElementById(i) || {}).value || '', rep = [0, 1, 2, 3].map(k => v('qbR' + k).trim()), b = Number((document.querySelector('input[name=qbB]:checked') || {}).value);
+        if (!v('qbQ').trim()) { toast('Le texte de la question est vide.', true); return true; }
+        if (rep.filter(String).length < 2) { toast('Il faut au moins 2 réponses.', true); return true; }
+        if (!(b >= 0 && rep[b])) { toast('Coche la bonne réponse.', true); return true; }
+        const activer = el.getAttribute('data-a') === '1';
+        Object.assign(q, { q: v('qbQ').trim(), rep: rep, bon: b, expl: v('qbE').trim() }); if (activer) q.etat = 'active';
+        majBanqueLocale(); fermerPanneau(); rendre();
+        ajouterOp('quiz.question', { id: id, q: q.q, rep: rep, bon: b, expl: q.expl, activer: activer }, 'Question modifiée (' + qrel.theme + ')', 'eval'); return true;
+      }
+      case 'qemodif': {
+        const niv = el.getAttribute('data-niv'), th = el.getAttribute('data-th');
+        if (!(S.dataE.quizEdition || []).some(q => q.niv === niv && q.theme === th)) { toast('Ce quiz n\'est pas modifiable par toi.', true); return true; }
+        if (!navigator.onLine) { toast('Il faut du réseau pour ouvrir ce quiz.', true); return true; }
+        appel('quiz.theme', { niv: niv, theme: th }, 'eval').then(r => {
+          if (!r.ok) { toast(r.erreur, true); return; }
+          qeEdit = { niv: niv, theme: th, ancienTheme: th, questions: r.questions.map(q => ({ id: q.id, q: q.q, rep: q.rep.concat(['', '', '', '']).slice(0, 4), bon: q.bon, expl: q.expl, img: q.img, actif: q.actif })) };
+          if (!qeEdit.questions.length) qeEdit.questions.push({ q: '', rep: ['', '', '', ''], bon: 0, expl: '', img: '', actif: true });
+          panneauQE();
+        }, e => toast(e.message, true));
+        return true;
+      }
+    }
+    return false;
+  }
+
   function ouvrirPanneau(html) {
     document.documentElement.classList.add('panneau-ouvert');
     couche.innerHTML = '<div class="voile" data-act="fermervoile"><div class="panneau" role="dialog">' +
@@ -3432,6 +3573,7 @@
 
   /* ---------- Actions (un seul gestionnaire pour tout) ---------- */
   async function agir(act, el) {
+    if (agirV119(act, el)) return;
     if ((S.data || act === 'theme' || act === 'nouveautes') && agirMC(act, el)) return;
     const n = el.getAttribute('data-n') ? Number(el.getAttribute('data-n')) : null;
     const o = ongletActif();
@@ -4066,7 +4208,7 @@
       case 'qemodif': { const niv = el.getAttribute('data-niv'), th = el.getAttribute('data-th'), l = (S.dataE.quizEdition || []).filter(q => q.niv === niv && q.theme === th);
         if (!l.length) { toast('Ce quiz n\'est pas modifiable par toi.', true); break; }
         qeEdit = { niv: niv, theme: th, ancienTheme: th, questions: l.map(q => ({ id: q.id, q: q.q, rep: q.rep.concat(['', '', '', '']).slice(0, 4), bon: q.bon, expl: q.expl, img: q.img, actif: q.actif })) }; panneauQE(); break; }
-      case 'qeajq': lireQE(); if (qeEdit.questions.length >= 60) { toast('60 questions au maximum.', true); break; } qeEdit.questions.push({ q: '', rep: ['', '', '', ''], bon: 0, expl: '', img: '', actif: true }); panneauQE();
+      case 'qeajq': lireQE(); if (qeEdit.questions.length >= 200) { toast('200 questions au maximum.', true); break; } qeEdit.questions.push({ q: '', rep: ['', '', '', ''], bon: 0, expl: '', img: '', actif: true }); panneauQE();
         { const t = document.querySelectorAll('#fQE textarea'); if (t.length) t[t.length - 1].focus(); } break;
       case 'qesupq': lireQE(); qeEdit.questions.splice(Number(el.getAttribute('data-i')), 1); panneauQE(); break;
       case 'qeimgsuppr': lireQE(); { const x = qeEdit.questions[Number(el.getAttribute('data-i'))]; x.img = ''; delete x.imgData; } panneauQE(); break;
