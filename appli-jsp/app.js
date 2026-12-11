@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.20 (espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.20.1 (espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -4443,7 +4443,14 @@
   function evLibLigne(iid) { const l = evLigne(iid); return l ? l.lib : iid; }
   /** La ligne est-elle évaluée (non hachurée) pour ce niveau ? */
   function evLigneOk(iid, niv) { const l = evLigne(iid); return !!l && String(l.niv || '').indexOf(String(niv).slice(3)) >= 0; }
-  function evBanqueQ(id) { const D = EVD(); return D ? (D.banque || []).find(q => q.id === id) || null : null; }
+  function evBanqueQ(id, s) {
+    const D = EVD(); if (!D) return null;
+    if (!/^QL\d/.test(String(id))) return (D.banque || []).find(q => q.id === id) || null;
+    // v1.20.1 : question libre d'une séance (la séance en préparation, celle demandée, ou la séance ouverte)
+    const dd = [S.evEdit && S.evEdit.d, s && s.d, S.evOuvre && S.evOuvre.id && (evSeance(S.evOuvre.id) || {}).d].filter(Boolean);
+    for (const d of dd) { const x = ((d.qcm || {}).libres || []).find(q => q.id === id); if (x) return x; }
+    return null;
+  }
   const evBadge = r => r ? '<span class="ev-r res-' + r + '">' + r + '</span>' : '<span class="ev-r ev-vide">·</span>';
   const evMaintenant = () => Date.now() + (S.evOffset || 0);
 
@@ -4538,7 +4545,7 @@
       if (o.qcmRep) {
         let got = 0, max = 0; const parL = {};
         (((d.qcm || {}).versions || {})[o.qcmV] || Object.keys(o.qcmRep)).forEach(qid => {
-          const q = evBanqueQ(qid), v = o.qcmRep[qid]; if (!q || !v) return;
+          const q = evBanqueQ(qid, s), v = o.qcmRep[qid]; if (!q || !v) return;
           const g = v === 'J' ? q.pts : v === 'P' ? q.pts / 2 : 0; got += g; max += q.pts;
           if (q.iid) { const z = parL[q.iid] = parL[q.iid] || [0, 0]; z[0] += g; z[1] += q.pts; }
         });
@@ -4557,17 +4564,23 @@
     s.niveaux.forEach(n => {
       const det = (E.seancesAppli || {})[s.date + '|' + n];
       if (det && det.lignes && det.lignes.length) { sources.push(n); det.lignes.filter(l => l.pres !== 'Absent').forEach(l => out.push(l.jid)); }
-      else (E.jsp || []).filter(j => j.niveau === n && j.statut === 'Actif' && !enPause(j.id)).forEach(j => out.push(j.id));
+      else (E.jsp || []).filter(j => j.niveau === n).forEach(j => out.push(j.id));
     });
-    return { jids: out.filter((x, i, a) => a.indexOf(x) === i), saisies: sources };
+    // v1.20.1 : un JSP mis de côté (ou qui n'est plus actif) n'est jamais proposé, même s'il figure sur la fiche du soir
+    return { jids: out.filter((x, i, a) => a.indexOf(x) === i && evDispo(x)), saisies: sources };
   }
+  function evDispo(jid) { const j = evJsp(jid); return !!j && j.statut === 'Actif' && !enPause(jid); }
   function evMelanger(l) { const a = l.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
   function evTirer(jids, melange) {
     const parN = {}; evMelanger(jids).forEach(j => (parN[evNivJ(j)] = parN[evNivJ(j)] || []).push(j));
     const niv = Object.keys(parN).sort();
     let ordre = [];
     if (melange) { const tous = []; niv.slice().reverse().forEach(n => parN[n].forEach(j => tous.push(j))); while (tous.length > 1) ordre.push([tous.shift(), tous.pop()]); if (tous.length) ordre.push([tous.shift()]); }
-    else { const reste = []; niv.forEach(n => { const l = parN[n]; while (l.length > 1) ordre.push([l.shift(), l.shift()]); if (l.length) reste.push(l.shift()); }); while (reste.length > 1) ordre.push([reste.shift(), reste.shift()]); if (reste.length) ordre.push([reste.shift()]); }
+    else {
+      // v1.20.1 : chaque niveau reste entre lui. Nombre impair : trinôme DANS le niveau ; un niveau d'un seul JSP : il passe seul.
+      niv.forEach(n => { const l = parN[n], bn = []; while (l.length > 1) bn.push([l.shift(), l.shift()]); if (l.length) { if (bn.length) bn[bn.length - 1].push(l.shift()); else bn.push([l.shift()]); } bn.forEach(b => ordre.push(b)); });
+      return evMelanger(ordre);
+    }
     const seul = ordre.findIndex(b => b.length === 1);
     if (seul >= 0 && ordre.length > 1) { const j = ordre.splice(seul, 1)[0][0]; ordre[ordre.length - 1].push(j); } // nombre impair : un trinôme
     return evMelanger(ordre);
@@ -4722,6 +4735,7 @@
         '<div class="champs" style="margin-top:6px"><div class="champ"><label>Évaluateur</label><select data-act-change="evfsel" data-k="at.ev" data-i="' + i + '">' + options(pers, a.ev, '— à choisir —') + '</select></div>' +
         '<div class="champ"><label>Lieu, matériel</label><input data-evf="at.lieu" data-i="' + i + '" value="' + esc(a.lieu || '') + '"></div></div>' +
         (a.ev && (d.ateliers || []).filter(x => x.ev === a.ev).length > 1 ? '<div class="petit" style="color:var(--rouge-fonce)">⚠️ ' + esc(evPersonne(a.ev)) + ' a déjà un autre atelier pendant les mêmes tours.</div>' : '') +
+        (nL || (a.libres || []).length ? '<ul class="ev-at-liste">' + (a.lignes || []).map(l => '<li>' + (l.secu ? '🛡 ' : '') + esc(evLibLigne(l.iid)) + '</li>').join('') + (a.libres || []).map(c => '<li class="petit">✎ ' + esc(c.lib) + ' (hors livret)</li>').join('') + '</ul>' : '') +
         '<div class="ev-at-l"><span>' + (nL ? nL + ' ligne' + (nL > 1 ? 's' : '') + ' du livret' + (nS ? ' · ' + nS + ' sécurité' : '') : '<b>Aucune ligne choisie</b>') + ((a.libres || []).length ? ' · ' + a.libres.length + ' critère(s) libre(s)' : '') + '</span>' +
         '<button class="btn contour" data-act="evatlignes" data-i="' + i + '">Lignes notées</button></div>' + (mau ? '<div class="petit">Une ligne est hachurée pour tous les niveaux choisis : elle ne sera notée pour personne.</div>' : '') + '</div>';
     }).join('');
@@ -4736,8 +4750,12 @@
       '<div class="bloc"><div class="bloc-tete"><h3>Le QCM papier</h3><div class="cases"><label><input type="checkbox" data-evf="qcm.actif"' + (q.actif !== false ? ' checked' : '') + '> Au programme</label></div></div>' +
       (q.actif !== false ? '<div class="champs" style="margin-top:8px"><div class="champ"><label>Durée (min)</label><input type="number" min="5" max="60" data-evf="qcm.duree" value="' + esc(q.duree || 15) + '"></div>' +
         '<div class="champ"><label>Corrigé par</label><select data-act-change="evfsel" data-k="qcm.correcteur">' + options(pers, q.correcteur, '— moi —') + '</select></div></div>' +
-        (nivQ.length ? '<div style="margin-top:8px">' + versions + '</div>' : '<p class="petit">Choisis d\'abord les niveaux : une version du QCM par niveau.</p>') +
-        (E.id ? '<div class="btns"><button class="btn contour" data-act="evimprimer" data-v="copies">🖨 Imprimer les copies</button><button class="btn contour" data-act="evimprimer" data-v="corrige">🖨 Imprimer le corrigé</button></div>' : '') : '') + '</div>' +
+        (nivQ.length ? '<div style="margin-top:8px">' + versions + '</div>' +
+          '<h4 class="ev-h4">Questions libres de cette séance</h4>' + ((q.libres || []).map((x, k) => '<div class="ev-lg"><div><div>' + esc(x.q) + '</div><div class="petit">' + esc((x.niv || []).join(', ') || 'aucun niveau') + ' · ' + esc(EV_TYPES.find(z => z[0] === x.type)[1]) + ' · ' + String(x.pts).replace('.', ',') + ' pt</div></div>' +
+            '<button class="btn contour" data-act="evqlibre" data-k="' + k + '">Modifier</button></div>').join('') || '<p class="petit">Une question écrite pour ce soir seulement, pour un ou plusieurs niveaux.</p>') +
+          '<div class="btns"><button class="btn contour" data-act="evqlibre" data-k="-1">＋ Question libre</button></div>'
+          : '<p class="petit">Choisis d\'abord les niveaux : une version du QCM par niveau.</p>') +
+        (E.id ? '<div class="btns"><button class="btn contour" data-act="evimprimer" data-v="copies" data-id="' + E.id + '">🖨 Imprimer les copies</button><button class="btn contour" data-act="evimprimer" data-v="corrige" data-id="' + E.id + '">🖨 Imprimer le corrigé</button></div>' : '') : '') + '</div>' +
       '<div class="bloc"><h3>Ateliers et évaluateurs</h3>' + (ateliers || '<p class="petit">Aucun atelier pour l\'instant.</p>') +
       '<div class="btns"><button class="btn contour" data-act="evatajout">＋ Atelier</button>' + (modeles.length ? '<select data-act-change="evatmodele" aria-label="Atelier depuis un modèle"><option value="">＋ Depuis un modèle…</option>' + modeles.map(m => '<option value="' + esc(m.id) + '">' + esc(m.nom) + '</option>').join('') + '</select>' : '') + '</div></div>' +
       '<div class="bloc"><h3>Rotation</h3><div class="champs"><div class="champ"><label>Début des ateliers</label><input type="time" data-evf="debut" value="' + esc(d.debut || '19:40') + '"></div>' +
@@ -4752,17 +4770,22 @@
     const E = S.evEdit, a = E && E.d.ateliers[i]; if (!a) return;
     const nivs = E.niveaux.length ? E.niveaux : NIVX, q = (evSel.lq || '').toLowerCase();
     const ref = ((S.dataE && S.dataE.ref) || Object.keys(EVD().lignes || {}).map(k => Object.assign({ id: k }, EVD().lignes[k])));
-    const pris = new Set((a.lignes || []).map(l => l.iid));
-    const prop = ref.filter(r => !pris.has(r.id) && nivs.some(n => String(r.niv).indexOf(n.slice(3)) >= 0) && (!q || (r.lib + ' ' + r.partie).toLowerCase().indexOf(q) >= 0)).slice(0, 40);
+    const pris = new Set((a.lignes || []).map(l => l.iid)), ailleurs = {};
+    E.d.ateliers.forEach((z, j) => { if (j !== i) (z.lignes || []).forEach(l => (ailleurs[l.iid] = ailleurs[l.iid] || []).push(z.nom || 'Atelier ' + (j + 1))); });
+    const prop = ref.filter(r => nivs.some(n => String(r.niv).indexOf(n.slice(3)) >= 0) && (!q || (r.lib + ' ' + r.partie).toLowerCase().indexOf(q) >= 0)).slice(0, 60);
+    const pan = document.querySelector('.panneau'), haut = pan ? pan.scrollTop : 0;
     const nivTxt = r => NIVX.filter(n => String(r.niv || '').indexOf(n.slice(3)) >= 0).join(' ');
     ouvrirPanneau('<h2>' + esc(a.nom || 'Atelier ' + (i + 1)) + '</h2><p class="petit">Le texte des lignes vient du livret fédéral (identique à GestJSP). Une ligne hachurée pour un niveau n\'est pas notée pour ses JSP.</p>' +
-      '<h3 style="margin:10px 0 4px">Lignes notées</h3>' + ((a.lignes || []).map((l, k) => '<div class="ev-lg"><div><div>' + esc(evLibLigne(l.iid)) + '</div><div class="petit">' + esc((evLigne(l.iid) || {}).partie || '') + ' · ' + esc(nivTxt(evLigne(l.iid) || {})) + '</div></div>' +
+      '<h3 style="margin:10px 0 4px">Lignes notées (' + (a.lignes || []).length + ')</h3>' + ((a.lignes || []).map((l, k) => '<div class="ev-lg"><div><div>' + esc(evLibLigne(l.iid)) + '</div><div class="petit">' + esc((evLigne(l.iid) || {}).partie || '') + ' · ' + esc(nivTxt(evLigne(l.iid) || {})) + '</div></div>' +
         '<button class="ev-secu' + (l.secu ? ' on' : '') + '" data-act="evlsecu" data-i="' + i + '" data-k="' + k + '">Sécurité</button><button class="btn lien" data-act="evlsuppr" data-i="' + i + '" data-k="' + k + '" aria-label="Retirer">✕</button></div>').join('') || '<p class="petit">Aucune ligne.</p>') +
       '<h3 style="margin:12px 0 4px">Critères libres (hors livret, non reportés)</h3>' + ((a.libres || []).map((c, k) => '<div class="ev-lg"><div>' + esc(c.lib) + '</div><button class="btn lien" data-act="evcsuppr" data-i="' + i + '" data-k="' + k + '">✕</button></div>').join('')) +
       '<div class="ev-ajout"><input id="evLibre" placeholder="Ex. communication dans le binôme"><button class="btn contour" data-act="evcajout" data-i="' + i + '">Ajouter</button></div>' +
       '<h3 style="margin:12px 0 4px">Ajouter une ligne du livret</h3><input class="ev-cherche" data-evlq="1" data-i="' + i + '" placeholder="Chercher (mot, partie)…" value="' + esc(evSel.lq || '') + '">' +
-      '<div id="evLgProp">' + prop.map(r => '<div class="ev-lg"><div><div>' + esc(r.lib) + '</div><div class="petit">' + esc(r.partie || '') + ' · ' + esc(nivTxt(r)) + '</div></div><button class="btn contour" data-act="evlajout" data-i="' + i + '" data-v="' + esc(r.id) + '">Ajouter</button></div>').join('') + '</div>' +
+      '<div id="evLgProp">' + prop.map(r => { const k = (a.lignes || []).findIndex(l => l.iid === r.id);
+        return '<div class="ev-lg' + (k >= 0 ? ' pris' : '') + '"><div><div>' + (k >= 0 ? '✓ ' : '') + esc(r.lib) + '</div><div class="petit">' + esc(r.partie || '') + ' · ' + esc(nivTxt(r)) + (ailleurs[r.id] ? ' · <b>déjà dans « ' + esc(ailleurs[r.id].join(' », « ')) + ' »</b>' : '') + '</div></div>' +
+          (k >= 0 ? '<button class="btn lien" data-act="evlsuppr" data-i="' + i + '" data-k="' + k + '">Retirer</button>' : '<button class="btn contour" data-act="evlajout" data-i="' + i + '" data-v="' + esc(r.id) + '">Ajouter</button>') + '</div>'; }).join('') + '</div>' +
       '<div class="btns"><button class="btn contour" data-act="evatmodsave" data-i="' + i + '">Garder comme modèle</button><button class="btn principal" data-act="evfermerlignes">Terminé</button></div>');
+    const pan2 = document.querySelector('.panneau'); if (pan2 && haut) pan2.scrollTop = haut;
   }
   function evPanneauVersion(n) {
     const E = S.evEdit, D = EVD(); if (!E) return;
@@ -4792,11 +4815,14 @@
     const dans = new Set(); b.forEach(x => x.forEach(j => dans.add(j)));
     const hors = pr.jids.filter(j => !dans.has(j));
     const sel = evSel.swap;
-    const nom = (j, i, k) => '<button class="ev-j' + (sel && sel[0] === i && sel[1] === k ? ' sel' : '') + '" data-act="evswap" data-i="' + i + '" data-k="' + k + '">' + esc(evNomJ(j)) + ' <span class="badge">' + esc(evNivJ(j)) + '</span></button>';
+    const nom = (j, i, k) => '<button class="ev-j' + (sel && sel[0] === i && sel[1] === k ? ' sel' : '') + '" data-act="evswap" data-i="' + i + '" data-k="' + k + '">' + esc(evNomJ(j)) + ' <span class="badge">' + esc(evNivJ(j)) + '</span>' + (evDispo(j) ? '' : ' <span class="statut brouillon">⏸ de côté</span>') + '</button>';
+    const seuls = b.filter(x => x.length === 1).length, pause = b.some(x => x.some(j => !evDispo(j)));
     return evRetour('Séances') + '<h2 class="titre-vue">Binômes · ' + esc(s.titre) + (E.modif ? ' <span class="statut attente">non enregistrés</span>' : '') + '</h2>' +
       '<div class="bloc"><div class="petit">' + (pr.saisies.length === s.niveaux.length ? 'Présents d\'après les présences de la soirée.' : pr.saisies.length ? 'Présences saisies pour ' + pr.saisies.join(', ') + ' ; les autres niveaux : tous les JSP actifs.' : 'Présences du soir pas encore saisies : tous les JSP actifs des niveaux de la séance sont proposés. Retire les absents ci-dessous.') + '</div>' +
       '<div class="btns"><button class="btn principal" data-act="evtirer" data-v="1">🎲 Tirer en mélangeant les niveaux</button><button class="btn contour" data-act="evtirer" data-v="0">🎲 Tirer par niveau</button></div></div>' +
-      (b.length ? '<div class="bloc"><h3>' + b.length + ' binôme(s)</h3><p class="petit">Touche un JSP puis un autre pour les échanger. ✕ retire un JSP (absent).</p>' + b.map((x, i) => '<div class="ev-bin"><span class="ev-num">B' + (i + 1) + '</span><div class="ev-bin-j">' +
+      (b.length ? '<div class="bloc"><h3>' + b.length + ' binôme(s)</h3><p class="petit">Touche un JSP puis un autre pour les échanger. ✕ retire un JSP (absent).</p>' +
+        (seuls ? '<p class="petit">ℹ️ ' + seuls + ' JSP seul(s) dans son niveau : il passe seul, ou glisse-le dans un autre binôme.</p>' : '') +
+        (pause ? '<div class="alerte">⏸ Un JSP mis de côté est encore dans un binôme : retire-le (✕) ou refais le tirage.</div>' : '') + b.map((x, i) => '<div class="ev-bin"><span class="ev-num">B' + (i + 1) + '</span><div class="ev-bin-j">' +
         x.map((j, k) => nom(j, i, k) + '<button class="btn lien" data-act="evbinretire" data-i="' + i + '" data-k="' + k + '" aria-label="Retirer">✕</button>').join('') + '</div></div>').join('') + '</div>' : '') +
       (hors.length ? '<div class="bloc"><h3>Pas dans un binôme</h3><div class="ev-bin-j">' + hors.map(j => '<button class="ev-j" data-act="evbinajout" data-v="' + esc(j) + '">＋ ' + esc(evNomJ(j)) + ' <span class="badge">' + esc(evNivJ(j)) + '</span></button>').join('') + '</div><p class="petit">Toucher un nom l\'ajoute au dernier binôme (trinôme), ou crée un binôme si le dernier en a déjà trois.</p></div>' : '') +
       '<div class="btns"><button class="btn principal" data-act="evenreg">Enregistrer les binômes</button>' + (b.length && (d.ateliers || []).length ? '<button class="btn contour" data-act="evouvrir" data-m="plan" data-id="' + s.id + '">Plan de rotation ›</button>' : '') + '</div>';
@@ -4819,7 +4845,7 @@
     return evRetour('Séances') + '<h2 class="titre-vue">Plan de rotation · ' + esc(s.titre) + '</h2>' +
       '<div class="filtres"><button class="puce' + (evSel.planB === undefined ? ' actif' : '') + '" data-act="evplanb" data-v="">Tous</button>' + d.binomes.map((b, i) => '<button class="puce' + (evSel.planB === i ? ' actif' : '') + '" data-act="evplanb" data-v="' + i + '">B' + (i + 1) + '</button>').join('') + '</div>' +
       '<div class="ev-scroll">' + evTablePlan(s) + '</div>' +
-      '<div class="btns"><button class="btn contour" data-act="evimprimer" data-v="plan">🖨 Imprimer le plan</button>' + (evPeda() ? '<button class="btn principal" data-act="evouvrir" data-m="pilote" data-id="' + s.id + '">⏱ Piloter la séance</button>' : '') + '</div>';
+      '<div class="btns"><button class="btn contour" data-act="evimprimer" data-v="plan" data-id="' + s.id + '">🖨 Imprimer le plan</button>' + (evPeda() ? '<button class="btn principal" data-act="evouvrir" data-m="pilote" data-id="' + s.id + '">⏱ Piloter la séance</button>' : '') + '</div>';
   }
 
   /* Pilotage */
@@ -4849,6 +4875,12 @@
   }
 
   /* Mon atelier (évaluateur) */
+  /** v1.20.1 : règle commune de notation de la section, rappelée en haut de « Mon atelier » (repliée). */
+  const EV_REGLE = '<details class="ev-regle"><summary>📏 Règle de notation de la section</summary>' +
+    '<p><b class="res-A">A</b> le JSP réalise <b>seul</b>, correctement, <b>en sécurité</b>, et sait expliquer pourquoi.</p>' +
+    '<p><b class="res-EVA">EVA</b> il y arrive, mais avec une aide, un rappel ou des erreurs sans gravité.</p>' +
+    '<p><b class="res-NA">NA</b> il ne sait pas faire, ou il commet une erreur de sécurité.</p>' +
+    '<p class="petit">Une erreur de sécurité interdit toujours le A sur la ligne. Une ligne 🛡 Sécurité notée NA fait passer l\'atelier en NA.</p></details>';
   function evVueAtelier(s) {
     const d = s.d, r = s.role || {}, peda = evPeda();
     const mes = (d.ateliers || []).filter(a => peda || (r.ateliers || []).indexOf(a.id) >= 0);
@@ -4882,7 +4914,7 @@
       (mes.length > 1 ? '<div class="filtres">' + mes.map(x => '<button class="puce' + (x.id === a.id ? ' actif' : '') + '" data-act="evatchoix" data-v="' + x.id + '">' + esc(x.nom) + '</button>').join('') + '</div>' : '') +
       '<div class="ev-bandeau"><div><b>' + (ai + 1) + ' · ' + esc(a.nom) + '</b><div class="petit">' + esc(s.titre) + '</div></div><div class="ev-bt"><span class="ev-temps-p" id="evChrono">' + (e.reste != null ? evMmss(e.reste) : '--:--') + '</span>' +
       '<small>' + (e.etat === 'attente' ? 'pas commencé' : e.etat === 'fini' ? 'terminé' : e.tour === 0 ? 'QCM en cours' : 'tour ' + e.tour + ' / ' + evNbTours(d) + (e.etat === 'pause' ? ' · pause' : '')) + '</small></div></div>' +
-      (valide ? '<div class="alerte">Séance validée : les notes ne se modifient plus.</div>' : '') +
+      (valide ? '<div class="alerte">Séance validée : les notes ne se modifient plus.</div>' : '') + EV_REGLE +
       '<div class="filtres">' + (d.binomes || []).map((x, i) => '<button class="puce' + (i === b ? ' actif' : '') + (e.tour >= 1 && i === auto ? ' ev-maint' : '') + '" data-act="evbin" data-v="' + i + '">B' + (i + 1) + (e.tour >= 1 && i === auto ? ' · maintenant' : '') + '</button>').join('') + '</div>' +
       (bin.length ? bin.map(carteJ).join('') : '<div class="vide">Pas de binôme à cet atelier pour ce tour.</div>') +
       (suivant >= 0 ? '<p class="petit" style="text-align:center">Ensuite : B' + (suivant + 1) + ' · ' + esc(d.binomes[suivant].map(evNomJ).join(', ')) + '</p>' : '') +
@@ -4895,7 +4927,7 @@
     const d = s.d, q = d.qcm || {}, vers = Object.keys(q.versions || {}), peda = evPeda();
     if (!vers.length) return evRetour('Séances') + '<div class="vide">Pas de QCM dans cette séance.</div>';
     const o = S.evOuvre, v = vers.indexOf(o.v) >= 0 ? o.v : vers[0]; o.v = v;
-    const qs = q.versions[v].map(evBanqueQ).filter(Boolean), N = evNotesDe(s), valide = s.statut === 'Validée';
+    const qs = q.versions[v].map(id => evBanqueQ(id, s)).filter(Boolean), N = evNotesDe(s), valide = s.statut === 'Validée';
     const jsps = (() => { const l = []; (d.binomes || []).forEach(b => b.forEach(j => { if (evNivJ(j) === v) l.push(j); })); if (!l.length) evPresents(s).jids.forEach(j => { if (evNivJ(j) === v) l.push(j); }); return l; })();
     const val = (jid, qid) => (N['QCM|' + v + '|' + jid + '|' + qid] || {}).val || '';
     const score = jid => { let g = 0, m = 0, n = 0; qs.forEach(x => { const r = val(jid, x.id); if (r) { n++; g += r === 'J' ? x.pts : r === 'P' ? x.pts / 2 : 0; m += x.pts; } }); return { g: g, m: m, n: n }; };
@@ -4919,7 +4951,7 @@
       }
     } else {
       const qid = qs.some(x => x.id === o.q) ? o.q : (qs[0] || {}).id; o.q = qid;
-      const x = evBanqueQ(qid), k = qs.indexOf(x);
+      const x = evBanqueQ(qid, s), k = qs.indexOf(x);
       corps = '<div class="filtres">' + qs.map((z, i) => '<button class="puce' + (z.id === qid ? ' actif' : '') + '" data-act="evqq" data-v="' + esc(z.id) + '">Q' + (i + 1) + '</button>').join('') + '</div>' +
         (x ? '<div class="bloc"><b>Q' + (k + 1) + '</b> ' + esc(x.q) + '<div class="petit">Réponse : ' + esc(evCorrige(x)) + '</div></div>' + jsps.map(j => '<div class="ev-q"><div class="ev-q-t"><b>' + esc(evNomJ(j)) + '</b></div><div class="ev-seg ev-seg3">' + seg(j, x.id) + '</div></div>').join('') : '');
       const reussite = x ? jsps.filter(j => val(j, x.id) === 'J').length : 0, notes = x ? jsps.filter(j => val(j, x.id)).length : 0;
@@ -4986,22 +5018,28 @@
       '<div class="meta">' + esc(x.niv.join(', ')) + ' · ' + esc(EV_TYPES.find(z => z[0] === x.type)[1]) + ' · ' + String(x.pts).replace('.', ',') + ' pt' + (x.iid ? ' · ' + esc(evLibLigne(x.iid)) : '') + (x.actif ? '' : ' · <b>inactive</b>') + '</div></div></button>').join('')).join('') :
       '<div class="vide">Aucune question' + (evQ ? ' trouvée' : ' pour l\'instant : touche « ＋ Question »') + '.</div>';
   }
-  function evPanneauQuestion(id) {
-    const x = id ? evBanqueQ(id) : null;
-    evQform = x ? evClone(x) : { id: '', niv: evNivF !== 'Tous' ? [evNivF] : ['TOUS'], theme: '', iid: '', type: 'une', q: '', rep: ['', '', '', ''], bonnes: [], pts: 1, expl: '', actif: true };
+  function evPanneauQuestion(id, libreK) {
+    const E = S.evEdit, libre = libreK !== undefined && E;   // v1.20.1 : question libre d'une séance
+    const x = libre ? (libreK >= 0 ? (E.d.qcm.libres || [])[libreK] : null) : id ? evBanqueQ(id) : null;
+    evQform = x ? evClone(x) : { id: '', niv: libre ? E.niveaux.slice() : evNivF !== 'Tous' ? [evNivF] : ['TOUS'], theme: '', iid: '', type: 'une', q: '', rep: ['', '', '', ''], bonnes: [], pts: 1, expl: '', actif: true, garder: true };
+    if (libre) evQform.libreK = libreK;
     const f = evQform, ref = ((S.dataE && S.dataE.ref) || []).slice().sort((a, b) => a.ordre - b.ordre);
     const themes = [...new Set((EVD().banque || []).map(z => z.theme).filter(String))].sort();
-    ouvrirPanneau('<h2>' + (x ? 'Modifier la question ' + esc(x.id) : 'Nouvelle question') + '</h2><form id="evQf" onsubmit="return false">' +
-      '<div class="champ large"><label>Niveaux</label><div class="cases">' + ['TOUS'].concat(NIVX).map(n => '<label><input type="checkbox" name="niv" value="' + n + '"' + (f.niv.indexOf(n) >= 0 ? ' checked' : '') + '> ' + (n === 'TOUS' ? 'Tous' : n) + '</label>').join('') + '</div></div>' +
-      '<div class="champs" style="margin-top:8px"><div class="champ"><label>Thème</label><input name="theme" list="evThemes" value="' + esc(f.theme) + '"><datalist id="evThemes">' + themes.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist></div>' +
+    const nivChoix = libre ? E.niveaux : ['TOUS'].concat(NIVX);
+    ouvrirPanneau('<h2>' + (libre ? (x ? 'Modifier la question libre' : 'Question libre') : x ? 'Modifier la question ' + esc(x.id) : 'Nouvelle question') + '</h2>' +
+      (libre ? '<p class="petit">Elle s\'ajoute aux copies des niveaux cochés, à la suite des questions de la banque.</p>' : '') + '<form id="evQf" onsubmit="return false">' +
+      '<div class="champ large"><label>Niveaux concernés</label><div class="cases">' + nivChoix.map(n => '<label><input type="checkbox" name="niv" value="' + n + '"' + (f.niv.indexOf(n) >= 0 ? ' checked' : '') + '> ' + (n === 'TOUS' ? 'Tous' : n) + '</label>').join('') + '</div></div>' +
+      '<div class="champs" style="margin-top:8px">' + (libre ? '' : '<div class="champ"><label>Thème</label><input name="theme" list="evThemes" value="' + esc(f.theme) + '"><datalist id="evThemes">' + themes.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist></div>') +
       '<div class="champ"><label>Type</label><select name="type" data-act-change="evqtype">' + options(EV_TYPES.map(t => ({ v: t[0], t: t[1] })), f.type) + '</select></div>' +
       '<div class="champ large"><label>Question</label><textarea name="q" rows="3">' + esc(f.q) + '</textarea></div>' +
       '<div class="champ large" id="evQrep">' + evRepHtml(f) + '</div>' +
       '<div class="champ"><label>Points</label><input name="pts" type="number" min="0.5" max="20" step="0.5" value="' + esc(f.pts) + '"></div>' +
       '<div class="champ"><label>Ligne du livret évaluée</label><select name="iid">' + '<option value="">— aucune —</option>' + ref.map(r => '<option value="' + esc(r.id) + '"' + (r.id === f.iid ? ' selected' : '') + '>' + esc((r.partie ? r.partie + ' · ' : '') + r.lib) + '</option>').join('') + '</select></div>' +
       '<div class="champ large"><label>Explication (sur le corrigé)</label><textarea name="expl" rows="2">' + esc(f.expl) + '</textarea></div>' +
-      '<div class="champ large"><label class="cases" style="font-weight:400"><input type="checkbox" name="actif"' + (f.actif ? ' checked' : '') + '> Active (proposée pour les QCM)</label></div></div></form>' +
-      '<div class="btns"><button class="btn principal" data-act="evqok">Enregistrer</button>' + (x ? '<button class="btn lien" data-act="evqsuppr" data-v="' + esc(x.id) + '">Supprimer</button>' : '') + '</div>');
+      (libre ? (x ? '' : '<div class="champ large"><div class="cases"><label><input type="checkbox" name="garder"' + (f.garder !== false ? ' checked' : '') + '> La garder aussi dans la banque pour d\'autres séances</label></div></div>') :
+        '<div class="champ large"><div class="cases"><label><input type="checkbox" name="actif"' + (f.actif ? ' checked' : '') + '> Active (proposée pour les QCM)</label></div></div>') + '</div></form>' +
+      (libre ? '<div class="btns"><button class="btn principal" data-act="evqlok">Ajouter à la séance</button>' + (x ? '<button class="btn lien" data-act="evqlsuppr" data-k="' + libreK + '">Retirer de la séance</button>' : '') + '</div>' :
+      '<div class="btns"><button class="btn principal" data-act="evqok">Enregistrer</button>' + (x ? '<button class="btn lien" data-act="evqsuppr" data-v="' + esc(x.id) + '">Supprimer</button>' : '') + '</div>'));
   }
   function evRepHtml(f) {
     if (f.type === 'vraifaux') return '<label>Bonne réponse</label><div class="cases">' + ['Vrai', 'Faux'].map((t, i) => '<label><input type="radio" name="bon" value="' + i + '"' + (f.bonnes[0] === i ? ' checked' : '') + '> ' + t + '</label>').join('') + '</div>';
@@ -5011,8 +5049,8 @@
   }
   function evLireQform() {
     const f = document.getElementById('evQf'); if (!f || !evQform) return null;
-    const x = evQform; x.niv = [...f.querySelectorAll('input[name=niv]:checked')].map(i => i.value); x.theme = f.theme.value.trim(); x.type = f.type.value; x.q = f.q.value.trim();
-    x.pts = Number(String(f.pts.value).replace(',', '.')) || 1; x.iid = f.iid.value; x.expl = f.expl.value.trim(); x.actif = f.actif.checked;
+    const x = evQform; x.niv = [...f.querySelectorAll('input[name=niv]:checked')].map(i => i.value); x.theme = f.theme ? f.theme.value.trim() : 'Question libre'; x.type = f.type.value; x.q = f.q.value.trim();
+    x.pts = Number(String(f.pts.value).replace(',', '.')) || 1; x.iid = f.iid.value; x.expl = f.expl.value.trim(); x.actif = f.actif ? f.actif.checked : true; if (f.garder) x.garder = f.garder.checked;
     x.rep = [0, 1, 2, 3].map(i => f['r' + i] ? f['r' + i].value.trim() : (x.rep[i] || ''));
     x.bonnes = [...f.querySelectorAll('input[name=bon]:checked')].map(i => Number(i.value));
     return x;
@@ -5047,7 +5085,7 @@
     Object.keys(P).filter(garde).forEach(j => { if (P[j].tendance) tend[P[j].tendance].push(j); });
     let rates = '';
     if (peda) {
-      const st = {}; V.slice(-3).forEach(s => (s.notes || []).forEach(n => { if (n[0] !== 'QCM' || n[3] === '_rem' || (filt && evNivJ(n[2]) !== filt)) return; const z = st[n[3]] = st[n[3]] || [0, 0]; z[1]++; if (n[4] === 'J') z[0]++; }));
+      const st = {}; V.slice(-3).forEach(s => (s.notes || []).forEach(n => { if (n[0] !== 'QCM' || n[3] === '_rem' || /^QL/.test(n[3]) || (filt && evNivJ(n[2]) !== filt)) return; const z = st[n[3]] = st[n[3]] || [0, 0]; z[1]++; if (n[4] === 'J') z[0]++; }));
       const l = Object.keys(st).filter(k => st[k][1] >= 2 && evBanqueQ(k)).sort((a, b) => st[a][0] / st[a][1] - st[b][0] / st[b][1]).slice(0, 5);
       if (l.length) rates = '<div class="bloc"><h3>Questions les plus ratées</h3>' + l.map(k => '<div class="ev-live"><span>' + esc(evBanqueQ(k).q) + '</span><b>' + Math.round(st[k][0] / st[k][1] * 100) + ' %</b></div>').join('') + '<p class="petit">Taux de réussite sur les trois dernières séances.</p></div>';
     }
@@ -5084,14 +5122,14 @@
     const d = s.d, q = d.qcm || {}, titre = esc(s.titre) + ' · ' + esc(dateLongue(s.date));
     let h = '';
     if (quoi === 'plan') h = '<div class="imp-page"><h1>Plan de rotation</h1><p>' + titre + '</p>' + evTablePlan(s, true) + '</div>';
-    else if (quoi === 'corrige') h = Object.keys(q.versions || {}).map(v => '<div class="imp-page"><h1>Corrigé du QCM ' + v + '</h1><p>' + titre + '</p><ol>' + q.versions[v].map(evBanqueQ).filter(Boolean).map(x => '<li><b>' + esc(x.q) + '</b> <i>(' + String(x.pts).replace('.', ',') + ' pt)</i><br>Réponse : ' + esc(evCorrige(x)) + (x.expl ? '<br><small>' + esc(x.expl) + '</small>' : '') + '</li>').join('') + '</ol></div>').join('');
+    else if (quoi === 'corrige') h = Object.keys(q.versions || {}).map(v => '<div class="imp-page"><h1>Corrigé du QCM ' + v + '</h1><p>' + titre + '</p><ol>' + q.versions[v].map(id => evBanqueQ(id, s)).filter(Boolean).map(x => '<li><b>' + esc(x.q) + '</b> <i>(' + String(x.pts).replace('.', ',') + ' pt)</i><br>Réponse : ' + esc(evCorrige(x)) + (x.expl ? '<br><small>' + esc(x.expl) + '</small>' : '') + '</li>').join('') + '</ol></div>').join('');
     else {
       const parV = {}; (d.binomes || []).forEach(b => b.forEach(j => { const v = evNivJ(j); if (q.versions && q.versions[v]) (parV[v] = parV[v] || []).push(j); }));
       if (!Object.keys(parV).length) evPresents(s).jids.forEach(j => { const v = evNivJ(j); if (q.versions && q.versions[v]) (parV[v] = parV[v] || []).push(j); });
       Object.keys(parV).sort().forEach(v => parV[v].forEach(j => {
         const jsp = evJsp(j);
         h += '<div class="imp-page"><div class="imp-t"><div><h1>QCM ' + v + '</h1><p>' + titre + ' · ' + (q.duree || 15) + ' minutes</p></div><div class="imp-nom">' + esc(jsp ? (jsp.prenom + ' ' + jsp.nom) : j) + '<br><small>' + v + '</small></div></div>' +
-          '<ol>' + q.versions[v].map(evBanqueQ).filter(Boolean).map(x => '<li><b>' + esc(x.q) + '</b> <i>(' + String(x.pts).replace('.', ',') + ' pt' + (x.type === 'plusieurs' ? ' · plusieurs réponses possibles' : '') + ')</i>' +
+          '<ol>' + q.versions[v].map(id => evBanqueQ(id, s)).filter(Boolean).map(x => '<li><b>' + esc(x.q) + '</b> <i>(' + String(x.pts).replace('.', ',') + ' pt' + (x.type === 'plusieurs' ? ' · plusieurs réponses possibles' : '') + ')</i>' +
             (x.type === 'courte' ? '<div class="imp-l"></div><div class="imp-l"></div>' : '<div class="imp-r">' + x.rep.map((r, i) => r ? '<span>☐ ' + 'ABCD'.charAt(i) + '. ' + esc(r) + '</span>' : '').join('') + '</div>') + '</li>').join('') + '</ol></div>';
       }));
       if (!h) { toast('Aucune copie à imprimer : choisis les questions et fais les binômes (ou saisis les présences).', true); return; }
@@ -5174,7 +5212,7 @@
       case 'evprevenir': if (E && E.modif) { toast('Enregistre d\'abord la séance.', true); return true; } ajouterOp('eval.prevenir', { id: id }, 'Prévenir les évaluateurs', 'eval'); return true;
       case 'evatajout': if (E) { E.d.ateliers.push({ nom: '', lieu: '', ev: '', lignes: [], libres: [] }); evEditModif(); rendre(); } return true;
       case 'evatsuppr': if (E && confirm('Retirer cet atelier ?')) { E.d.ateliers.splice(i, 1); evEditModif(); rendre(); } return true;
-      case 'evatlignes': evSel.lq = ''; evPanneauLignes(i); return true;
+      case 'evatlignes': evSel.lq = ''; fermerPanneau(); evPanneauLignes(i); return true;
       case 'evlajout': if (E && E.d.ateliers[i]) { E.d.ateliers[i].lignes.push({ iid: v, secu: false }); evEditModif(); evPanneauLignes(i); } return true;
       case 'evlsuppr': if (E && E.d.ateliers[i]) { E.d.ateliers[i].lignes.splice(k, 1); evEditModif(); evPanneauLignes(i); } return true;
       case 'evlsecu': if (E && E.d.ateliers[i]) { const l = E.d.ateliers[i].lignes[k]; l.secu = !l.secu; evEditModif(); evPanneauLignes(i); } return true;
@@ -5197,7 +5235,7 @@
       case 'evbinretire': if (E) { E.d.binomes[i].splice(k, 1); E.d.binomes = E.d.binomes.filter(b => b.length); evSel.swap = null; evEditModif(); rendre(); } return true;
       case 'evbinajout': if (E) { const b = E.d.binomes, der = b[b.length - 1]; if (der && der.length < 3) der.push(v); else b.push([v]); evEditModif(); rendre(); } return true;
       case 'evplanb': evSel.planB = v === '' ? undefined : Number(v); rendre(); return true;
-      case 'evimprimer': { const sx = evSeance((o && o.id) || id); if (!sx) return true; if (E && E.id === sx.id && E.modif) { toast('Enregistre d\'abord la séance.', true); return true; } evImprimer(sx, v); return true; }
+      case 'evimprimer': { const sx = evSeance(id || (o && o.id)); if (!sx) return true; if (E && E.id === sx.id && E.modif) { toast('Enregistre d\'abord la séance.', true); return true; } evImprimer(sx, v); return true; }
       case 'evchrono': {
         if (!navigator.onLine) { toast('Pas de réseau : le chrono commun a besoin du réseau.', true); return true; }
         if (v === 'suivant' && s && evChronoEtat(s.d.chrono).tour >= evNbTours(s.d) && !confirm('Terminer la séance ?')) return true;
@@ -5249,12 +5287,34 @@
         if (!f.niv.length) f.niv = ['TOUS'];
         fermerPanneau(); ajouterOp('eval.banque', { q: f }, f.id ? 'Question ' + f.id + ' modifiée' : 'Nouvelle question d\'évaluation', 'eval'); return true;
       }
+      case 'evqlibre': if (E) { evPanneauQuestion(null, k); } return true;
+      case 'evqlok': {
+        const f = evLireQform(); if (!f || !E) return true;
+        if (!f.q) { toast('Écris la question.', true); return true; }
+        if (f.type !== 'courte' && !f.bonnes.length) { toast('Coche la bonne réponse.', true); return true; }
+        if (f.type === 'courte' && !f.rep[0]) { toast('Écris la réponse attendue.', true); return true; }
+        if (!f.niv.length) { toast('Coche au moins un niveau.', true); return true; }
+        const Q = E.d.qcm, L = Q.libres = Q.libres || [], nouv = !(f.libreK >= 0);
+        const x = { id: f.id, niv: f.niv, type: f.type, q: f.q, rep: f.rep, bonnes: f.bonnes, pts: f.pts, expl: f.expl, iid: f.iid };
+        if (nouv) x.id = 'QL' + (L.reduce((m, z) => Math.max(m, Number(String(z.id).slice(2)) || 0), 0) + 1);
+        if (nouv) L.push(x); else L[f.libreK] = x;
+        E.niveaux.forEach(n => { const v = Q.versions[n] = Q.versions[n] || [], i = v.indexOf(x.id); if (f.niv.indexOf(n) >= 0) { if (i < 0) v.push(x.id); } else if (i >= 0) v.splice(i, 1); });
+        if (nouv && f.garder) ajouterOp('eval.banque', { q: { niv: f.niv, theme: 'Questions libres', iid: f.iid, type: f.type, q: f.q, rep: f.rep, bonnes: f.bonnes, pts: f.pts, expl: f.expl, actif: true } }, 'Question libre gardée dans la banque', 'eval');
+        evEditModif(); fermerPanneau(); rendre(); toast(nouv ? 'Question libre ajoutée aux copies ' + f.niv.join(', ') + '.' : 'Question libre modifiée.'); return true;
+      }
+      case 'evqlsuppr': if (E && confirm('Retirer cette question de la séance ?')) { const Q = E.d.qcm, x = (Q.libres || [])[k]; if (x) { Q.libres.splice(k, 1); Object.keys(Q.versions).forEach(n => Q.versions[n] = Q.versions[n].filter(id => id !== x.id)); } evEditModif(); fermerPanneau(); rendre(); } return true;
       case 'evqsuppr': if (confirm('Supprimer cette question ?')) { fermerPanneau(); ajouterOp('eval.banque', { q: { id: v }, supprimer: true }, 'Suppression de la question ' + v, 'eval'); } return true;
       case 'evfiche': S.evOuvre = { m: 'fiche', jid: el.getAttribute('data-jid') }; rendreHaut(); return true;
     }
     return false;
   }
   /** Réponses du serveur aux opérations de l'espace. */
+  /** v1.20.1 : la préparation modifiée pendant l'envoi récupère les numéros d'ateliers et de critères donnés par le serveur. */
+  function evReprendreIds(d, srv) {
+    if (!d || !srv) return;
+    (d.ateliers || []).forEach((a, i) => { const z = (srv.ateliers || [])[i]; if (!z) return; if (!a.id) a.id = z.id; (a.libres || []).forEach((c, k) => { if (!c.id && z.libres && z.libres[k]) c.id = z.libres[k].id; }); });
+    const ql = (d.qcm || {}).libres || [], zl = (srv.qcm || {}).libres || []; ql.forEach((x, k) => { if (!x.id && zl[k]) x.id = zl[k].id; });
+  }
   function appliquerEval(rep, op) {
     const D = EVD(); if (!D) return;
     const a = op.action, meta = op.meta || {};
@@ -5264,7 +5324,7 @@
       else if (rep.seance) {
         const ex = (D.seances || []).find(x => x.id === rep.seance.id);
         if (ex) Object.assign(ex, rep.seance); else (D.seances = D.seances || []).push(Object.assign({ role: { ateliers: [], correcteur: false, pilote: true }, notes: [] }, rep.seance));
-        if (S.evEdit && ((meta.tmp && S.evEdit.tmp === meta.tmp) || S.evEdit.id === rep.seance.id)) { if (!S.evEdit.modif) S.evEdit = null; else S.evEdit.id = rep.seance.id; }
+        if (S.evEdit && ((meta.tmp && S.evEdit.tmp === meta.tmp) || S.evEdit.id === rep.seance.id)) { if (!S.evEdit.modif) S.evEdit = null; else { S.evEdit.id = rep.seance.id; evReprendreIds(S.evEdit.d, rep.seance.d); } }
         if (S.evOuvre && !S.evOuvre.id && meta.tmp) S.evOuvre.id = rep.seance.id;
       }
     }
