@@ -1,7 +1,7 @@
 // Service worker : l'appli s'ouvre tout de suite, même sans réseau.
 // v1.18 : les fichiers de l'appli sont servis depuis le téléphone (affichage immédiat) et remis à jour en arrière-plan.
 // config.js passe toujours par le réseau d'abord : c'est lui qui annonce une nouvelle version (l'appli se recharge alors toute seule).
-const CACHE = 'appli-jsp-v1.19.0';
+const CACHE = 'appli-jsp-v1.20.0';
 const FICHIERS = ['./', 'index.html', 'styles.css', 'app.js', 'aide.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/logo-connexion.png'];
 

@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.19 (étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.20 (espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -85,6 +85,7 @@
       return;
     }
     if (m === 'eval') {
+      if (/^eval\./.test(op.action)) { appliquerEval(rep, op); return; }
       if (op.action === 'seance.livret') livretEnvoye(op, rep);
       if (op.action === 'carnet.question' && rep.carnetQuestions && S.dataE) S.dataE.carnetQuestions = rep.carnetQuestions;
       if (op.action === 'quiz.enregistrer' && rep.quizEdition && S.dataE) S.dataE.quizEdition = rep.quizEdition;
@@ -414,8 +415,9 @@
     if (syncApresAuto && vue !== 'soiree' && !(S.espaceEnc === 'mescours' && S.mcOuvert) && !enCours && S.code) { syncApresAuto = 0; setTimeout(() => { if (!S.outbox.length) synchroniser(); }, 0); }
     if (S.code && S.mode === 'jsp' && S.espace) return rendreEspace();
     if (!S.code || !S.data) return rendreConnexion();
-    if (S.espaceEnc === 'mescours' && !apercuU) { rendreMesCours(); verifNouv(); return; }
-    clearInterval(mcTimer); mcTimer = null;
+    if (S.espaceEnc === 'mescours' && !apercuU) { clearInterval(evTimer); evTimer = null; rendreMesCours(); verifNouv(); return; }
+    if (S.espaceEnc === 'evaluation' && !apercuU) { if (evVisible()) { rendreEval(); verifNouv(); return; } S.espaceEnc = 'section'; }
+    clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
     const d = S.data, dr = d.droits;
     if (!d.delegations) d.delegations = [];
     const nbVal = (dr.valider ? coursAffiches().filter(c => c.statut === ST.ATT).length : 0) + nbLeadersUrgents();
@@ -864,7 +866,7 @@
     majEtatsAuto();
   }
   /** Envoie tout de suite ce qui attend son délai (on quitte l'écran, on change de soirée, l'appli passe en arrière-plan). */
-  function viderAuto() { Object.keys(minAuto).forEach(k => { clearTimeout(minAuto[k]); delete minAuto[k]; const x = k.split('|'); if (x[0] === 'prep') prepEnvoyer(Number(x[1])); else envoiAuto(x[0], x[1], x[2] || ''); }); }
+  function viderAuto() { Object.keys(minAuto).forEach(k => { clearTimeout(minAuto[k]); delete minAuto[k]; const x = k.split('|'); if (x[0] === 'prep') prepEnvoyer(Number(x[1])); else if (x[0] === 'ev') evEnvoyer(x.slice(1).join('|')); else envoiAuto(x[0], x[1], x[2] || ''); }); }
   function envoiAuto(type, oid, niv) {
     if (apercuU) return;
     const o = ongletParId(oid); if (!o) return;
@@ -2266,6 +2268,7 @@
         (e.forts ? '<div class="ent-c"><b>👍 Mes points forts</b><div>' + texteBr(e.forts) + '</div></div>' : '') +
         (e.progres ? '<div class="ent-c"><b>📈 Ce que je travaille</b><div>' + texteBr(e.progres) + '</div></div>' : '') :
         '<p class="petit">Tes objectifs apparaîtront ici après ton prochain entretien avec ton responsable.</p>') + '</div>' +
+      espacePhotos(D) +
       (c ? '<div class="bloc"><h3>📅 Mon prochain cours</h3><div class="cours-j"><b>' + esc(dLong(c.date)) + (c.heure ? ' · ' + esc(c.heure) : '') + '</b><div>' + esc(c.theme) + '</div><div class="petit">' + esc(c.lieu) + '</div>' + jjTexte(c.jspJour) +
         '<div class="btns-l">' + boutonIcs(c) + boutonMemo(memoPour(D, c.theme)) + '</div></div></div>' : '') +
       ((D.rattrapages || []).length ? '<div class="bloc"><h3>🔁 À rattraper</h3><p class="petit">Tu as manqué ces cours : lis la fiche mémo et parles-en à ton encadrant.</p>' +
@@ -2279,6 +2282,24 @@
         '<div class="btns"><button class="btn principal" data-act="qsvoir">J\'y vais</button></div></div>' : '') +
       (qz.length ? '<div class="bloc"><h3>🧠 Réviser</h3><p class="petit">' + qz.length + ' quiz d\'entraînement disponible(s)' + (aFaire ? ', dont ' + aFaire + ' que tu n\'as pas encore fait(s)' : '') + '.</p><div class="btns"><button class="btn contour" data-act="evue" data-v="reviser">Faire un quiz</button></div></div>' : '') +
       (tous.length ? '<div class="bloc"><h3>🏅 Mes jalons (' + tous.length + ')</h3>' + tous.slice(0, 3).map(ligneJalon).join('') + (tous.length > 3 ? '<div class="btns"><button class="btn lien" data-act="evue" data-v="livret">Tous mes jalons</button></div>' : '') + '</div>' : '');
+  }
+  /** v1.20 : photographie des séances d'évaluation validées (si le responsable pédagogique a ouvert l'espace Évaluation). */
+  function espacePhotos(D) {
+    const l = D.evalPhotos || []; if (!l.length) return '';
+    const R = { NA: 0, EVA: 1, A: 2 }, b = r => '<span class="ev-r res-' + r + '">' + r + '</span>';
+    const une = (p, prev, grand) => {
+      const forts = p.ateliers.filter(a => a.res === 'A').map(a => a.nom), revoir = p.ateliers.filter(a => a.res === 'NA').map(a => a.nom).concat(p.lignes.filter(x => x.res === 'NA').map(x => x.lib)).filter((x, i, t) => t.indexOf(x) === i);
+      let up = 0, down = 0; if (prev) p.lignes.forEach(x => { const y = prev.lignes.find(z => z.lib === x.lib); if (y) { if (R[x.res] > R[y.res]) up++; if (R[x.res] < R[y.res]) down++; } });
+      const v = p.lignes.map(x => x.res), n = v.length || 1;
+      return '<div class="ev-photo"><div class="bloc-tete"><b>' + esc(p.titre) + '</b><span class="petit">' + dFr(p.date) + '</span></div>' +
+        '<div class="ev-barre-c ev-barre-h"><span class="ev-fA" style="flex:' + v.filter(x => x === 'A').length + '"></span><span class="ev-fE" style="flex:' + v.filter(x => x === 'EVA').length + '"></span><span class="ev-fN" style="flex:' + v.filter(x => x === 'NA').length + '"></span></div>' +
+        '<div class="petit">' + Math.round(v.filter(x => x === 'A').length / n * 100) + ' % acquis' + (p.qcm ? ' · QCM ' + p.qcm.pct + ' %' : '') + (prev ? ' · par rapport à la fois d\'avant : ' + (up ? up + ' ▲ ' : '') + (down ? down + ' ▼' : '') + (!up && !down ? 'pareil' : '') : '') + '</div>' +
+        (grand ? '<div class="ev-photo-at">' + p.ateliers.map(a => '<span>' + esc(a.nom) + ' ' + b(a.res) + '</span>').join('') + '</div>' +
+          (forts.length ? '<div class="ent-c"><b>👍 Mes points forts</b><div>' + esc(forts.join(', ')) + '</div></div>' : '') +
+          (revoir.length ? '<div class="ent-c"><b>📈 À retravailler</b><div>' + esc(revoir.slice(0, 6).join(' · ')) + '</div></div>' : '') : '') + '</div>';
+    };
+    return '<div class="bloc"><h3>📸 Ma photographie d\'évaluation</h3><p class="petit">Ce que montre ta dernière séance d\'évaluation, pour toi et pour tes encadrants.</p>' + une(l[0], l[1], true) +
+      (l.length > 1 ? '<details><summary class="petit">Mes séances précédentes (' + (l.length - 1) + ')</summary>' + l.slice(1).map((p, i) => une(p, l[i + 2], false)).join('') + '</details>' : '') + '</div>';
   }
   function espaceLivret(D) {
     const m = evIdxEspace(D), cycles = ['JSP1', 'JSP2', 'JSP3', 'JSP4'].filter(n => n <= D.jsp.niveau);
@@ -2637,7 +2658,7 @@
   /* =====================================================================
    * v1.17 — NOUVEAUTÉS DE LA VERSION (s'ouvre une fois par personne et par version, même sur la tablette partagée)
    * ===================================================================== */
-  const NOUV_V = '1.19', CLE_NOUV = 'appliJSP.nouveautes';
+  const NOUV_V = '1.20', CLE_NOUV = 'appliJSP.nouveautes';
   let nouvMontre = false;
   function nouvQui() { return S.mode === 'jsp' ? (S.espace && S.espace.jsp ? 'j' + (S.espace.jsp.id || S.espace.jsp.prenom) : '') : (S.data && S.data.user ? 'u' + S.data.user.id : ''); }
   function nouvLu() { try { return JSON.parse(localStorage.getItem(CLE_NOUV) || '{}'); } catch (e) { return {}; } }
@@ -2646,12 +2667,18 @@
     const q = nouvQui(); if (!q) return;
     const l = nouvLu(); if (l[q] === NOUV_V || l['*'] === NOUV_V) { nouvMontre = true; return; }
     nouvMontre = true; l[q] = NOUV_V; try { localStorage.setItem(CLE_NOUV, JSON.stringify(l)); } catch (e) { }
+    if (S.mode === 'jsp' || !aRole('PEDA')) return; // v1.20 : seule nouveauté, l'espace Évaluation, encore masqué pour les autres
     setTimeout(() => { if (!couche.innerHTML) voirNouveautes(); }, 400);
   }
   function voirNouveautes() {
     const jsp = S.mode === 'jsp', peda = !jsp && aRole('PEDA');
     const it = (ic, t, d) => '<div class="nv-i"><span class="nv-ic">' + ic + '</span><div><b>' + t + '</b><div class="petit">' + d + '</div></div></div>';
-    const l = jsp ? [
+    const l = !jsp && peda ? [
+      it('🎯', 'Espace « Évaluation »', 'Nouveau bouton dans le bandeau rouge, à côté de « Mes cours ». Tu y prépares tes séances d\'évaluation : QCM papier, ateliers et évaluateurs, binômes et plan de rotation.'),
+      it('🔒', 'Masqué tant que tu veux', 'Encadrants et JSP ne voient rien de cet espace. Le jour où tu es prêt : interrupteur « Montrer à tous » en haut de l\'écran des séances.'),
+      it('⏱', 'Le soir de la séance', 'Tu pilotes un chrono commun ; chaque évaluateur note son atelier sur son téléphone (même sans réseau), le correcteur corrige le QCM. Tu valides : tout part au livret, aux APC et à « À reporter GestJSP ».'),
+      it('📝', 'Banque de questions d\'évaluation', 'Onglet « Questions » : des questions exigeantes, à part du quiz d\'entraînement. Tu crées et modifies les tiennes.')
+    ] : jsp ? [
       it('🎲', 'Entraînement libre', 'Dans <b>Réviser</b> : 10 questions au hasard sur tout ce que tu as vu. Les questions que tu as ratées reviennent plus souvent.'),
       it('🔁', 'Revoir mes erreurs', 'Un quiz fait uniquement des questions que tu as ratées, pour les retravailler jusqu\'à les réussir.')
     ] : [
@@ -2812,7 +2839,8 @@
    * v1.17 — ESPACE « MES COURS » (préparer, mode cours le soir, bilan)
    * ===================================================================== */
   const METHODES = ['Exposé', 'Démonstration', 'Pratique', 'Jeu', 'Mise en situation', 'Évaluation', 'Autre'];
-  const basculeEnc = () => apercuU ? '' : '<div class="bascule"><button class="' + (S.espaceEnc !== 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="section">Section</button><button class="' + (S.espaceEnc === 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="mescours">Mes cours</button></div>';
+  const basculeEnc = () => apercuU ? '' : '<div class="bascule"><button class="' + (S.espaceEnc !== 'mescours' && S.espaceEnc !== 'evaluation' ? 'on' : '') + '" data-act="espenc" data-v="section">Section</button><button class="' + (S.espaceEnc === 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="mescours">Mes cours</button>' +
+    (evVisible() ? '<button class="' + (S.espaceEnc === 'evaluation' ? 'on' : '') + '" data-act="espenc" data-v="evaluation"' + (S.dataE && S.dataE.evalOuvert ? '' : ' title="Masqué pour les autres" aria-label="Évaluation (masqué pour les autres)"') + '>' + (S.dataE && S.dataE.evalOuvert ? '' : '🔒 ') + '<span class="bl">Évaluation</span><span class="bc">Éval.</span></button>' : '') + '</div>';
   const equipeDe = c => [c.leader, c.enc2, c.enc3].filter(Boolean);
   const monRole = c => c.leader === moi().nom ? 'leader' : [c.enc2, c.enc3].indexOf(moi().nom) >= 0 ? 'appui' : '';
   const mesCoursMC = () => (S.data.cours || []).filter(c => c.n && c.date && c.statut === ST.VAL && monRole(c));
@@ -3573,6 +3601,7 @@
 
   /* ---------- Actions (un seul gestionnaire pour tout) ---------- */
   async function agir(act, el) {
+    if (S.data && agirEval(act, el)) return;
     if (agirV119(act, el)) return;
     if ((S.data || act === 'theme' || act === 'nouveautes') && agirMC(act, el)) return;
     const n = el.getAttribute('data-n') ? Number(el.getAttribute('data-n')) : null;
@@ -4280,6 +4309,7 @@
 
   /** Changements de listes (select avec data-act-change). */
   function agirChange(act, el) {
+    if (/^ev/.test(act) && agirChangeEval(act, el)) return;
     if (agirChangeMC(act, el)) return;
     const o = ongletActif();
     switch (act) {
@@ -4310,6 +4340,7 @@
 
   /** Saisie dans la fiche ou les présences : l'état est mis à jour et gardé sur l'appareil, sans redessiner l'écran. */
   function majChamp(ev) {
+    if (S.espaceEnc === 'evaluation' && majChampEval(ev)) return;
     const el = ev.target, d = el.dataset || {}, o = ongletActif();
     if (d.pc) { majPrep(el, ev); return; }
     if (d.pcm !== undefined && S.mcOuvert) { if (ev.type !== 'change') return; const x = prepEdit(S.mcOuvert.n), m = x.prep.materiel[Number(d.pcm)]; if (m) { m.ok = el.checked; prepSauver(S.mcOuvert.n); } return; }
@@ -4383,6 +4414,864 @@
     majChamp(ev);
   });
   document.addEventListener('input', ev => { if (ev.target.tagName !== 'SELECT' && ev.target.type !== 'checkbox') majChamp(ev); });
+
+
+  /* =====================================================================
+   * v1.20 — ESPACE « ÉVALUATION »
+   *  Une séance d'évaluation = un QCM papier (corrigé ici) puis des ateliers en rotation par binômes,
+   *  chacun noté par son évaluateur. L'espace est masqué tant que le responsable pédagogique ne l'ouvre pas à tous.
+   * ===================================================================== */
+  const EV_RANG = { NA: 0, EVA: 1, A: 2 }, EV_SA = 75, EV_SE = 50;
+  const evRes = p => p >= EV_SA ? 'A' : p >= EV_SE ? 'EVA' : 'NA';
+  const EVD = () => S.evalD || null;
+  const evPeda = () => aRole('PEDA');
+  const evVisible = () => !!(S.data && !apercuU && (aRole('PEDA') || (S.dataE && S.dataE.evalOuvert)));
+  const evClone = x => JSON.parse(JSON.stringify(x));
+  const EV_TYPES = [['une', 'Une bonne réponse'], ['plusieurs', 'Plusieurs bonnes réponses'], ['vraifaux', 'Vrai / faux'], ['courte', 'Réponse courte (à écrire)']];
+  let evTimer = null, evPollT = 0, evSyncT = 0, evBip = {}, evSel = {}, evQ = '', evNivF = 'Tous', evQform = null, evChargeEnCours = false;
+
+  function evSeance(id) { const D = EVD(); return D ? (D.seances || []).find(s => s.id === id) || null : null; }
+  function evJsp(jid) { return ((S.dataE && S.dataE.jsp) || []).find(j => j.id === jid) || null; }
+  function evNomJ(jid) { const j = evJsp(jid); return j ? (String(j.prenom || '').trim() + ' ' + String(j.nom || '').trim().charAt(0).toUpperCase() + '.').trim() : 'JSP retiré'; }
+  function evNivJ(jid) { const j = evJsp(jid); return j ? j.niveau : ''; }
+  function evPersonne(id) { const p = (S.data.personnes || []).find(x => x.id === id); return p ? p.nom : ''; }
+  function evCourt(nom) { const p = String(nom || '').trim().split(/\s+/); return p.length > 1 ? p.slice(1).join(' ') + ' ' + p[0].charAt(0) + '.' : nom; }
+  function evLigne(iid) {
+    const D = EVD(); if (D && D.lignes && D.lignes[iid]) return D.lignes[iid];
+    const r = ((S.dataE && S.dataE.ref) || []).find(i => i.id === iid); return r || null;
+  }
+  function evLibLigne(iid) { const l = evLigne(iid); return l ? l.lib : iid; }
+  /** La ligne est-elle évaluée (non hachurée) pour ce niveau ? */
+  function evLigneOk(iid, niv) { const l = evLigne(iid); return !!l && String(l.niv || '').indexOf(String(niv).slice(3)) >= 0; }
+  function evBanqueQ(id) { const D = EVD(); return D ? (D.banque || []).find(q => q.id === id) || null : null; }
+  const evBadge = r => r ? '<span class="ev-r res-' + r + '">' + r + '</span>' : '<span class="ev-r ev-vide">·</span>';
+  const evMaintenant = () => Date.now() + (S.evOffset || 0);
+
+  /* ----- Synchronisation de l'espace ----- */
+  async function evCharger(silencieux) {
+    if (!evVisible() || apercuU || evChargeEnCours) return;
+    evChargeEnCours = true;
+    try {
+      const r = await appel('eval.sync', null, 'eval');
+      horsLigne = false;
+      if (!r.ok) { if (!silencieux && r.auth !== false) toast(r.erreur, true); return; }
+      evAppliquerSync(r); evSyncT = Date.now(); sauver();
+      if (S.espaceEnc === 'evaluation') rendreFond();
+    } catch (e) { horsLigne = true; majEtat(); }
+    finally { evChargeEnCours = false; }
+  }
+  /** Les notes déjà parties sont remplacées par celles du serveur ; celles qui attendent l'envoi restent affichées. */
+  function evAppliquerSync(r) {
+    const pend = {};
+    Object.keys(S.evPend || {}).forEach(g => { const z = g.split('|'); Object.keys(S.evPend[g]).forEach(k => pend[z[0] + '§' + z[1] + '|' + z[2] + '|' + k] = 1); });
+    S.outbox.filter(o => o.action === 'eval.notes').forEach(o => o.donnees.notes.forEach(n => pend[o.donnees.id + '§' + o.donnees.type + '|' + o.donnees.at + '|' + n.jid + '|' + n.el] = 1));
+    Object.keys(S.evLoc || {}).forEach(sea => Object.keys(S.evLoc[sea]).forEach(k => { if (!pend[sea + '§' + k]) delete S.evLoc[sea][k]; }));
+    S.evOffset = (r.serveur || Date.now()) - Date.now();
+    S.evalD = r;
+    if (S.dataE) S.dataE.evalOuvert = !!r.ouvert;
+  }
+  async function evPollEtat(id) {
+    try {
+      const r = await appel('eval.etat', { id: id }, 'eval', 15000);
+      if (!r.ok) return;
+      S.evOffset = r.serveur - Date.now();
+      const s = evSeance(id); if (!s) return;
+      const avant = JSON.stringify(s.d && s.d.chrono) + s.statut;
+      if (s.d) s.d.chrono = r.chrono; s.statut = r.statut; s.etat = { compte: r.compte, copies: r.copies };
+      sauver();
+      if (avant !== JSON.stringify(r.chrono) + r.statut || S.evOuvre && S.evOuvre.m === 'pilote') rendreFond();
+    } catch (e) { horsLigne = true; majEtat(); }
+  }
+
+  /* ----- Notes (enregistrées sur l'appareil, envoyées toutes seules) ----- */
+  function evNotesDe(s) {
+    const m = {}; (s.notes || []).forEach(n => m[n[0] + '|' + n[1] + '|' + n[2] + '|' + n[3]] = { val: n[4], obs: n[5] || '' });
+    const L = (S.evLoc || {})[s.id] || {}; Object.keys(L).forEach(k => m[k] = L[k]);
+    return m;
+  }
+  function evNoter(s, type, at, jid, el, val, obs) {
+    S.evLoc = S.evLoc || {}; const L = S.evLoc[s.id] = S.evLoc[s.id] || {};
+    L[type + '|' + at + '|' + jid + '|' + el] = { val: val, obs: obs || '' };
+    S.evPend = S.evPend || {}; const g = s.id + '|' + type + '|' + at; (S.evPend[g] = S.evPend[g] || {})[jid + '|' + el] = 1;
+    sauver();
+    const k = 'ev|' + g; clearTimeout(minAuto[k]); minAuto[k] = setTimeout(() => { delete minAuto[k]; evEnvoyer(g); }, 1500);
+  }
+  function evEnvoyer(g) {
+    const pend = S.evPend && S.evPend[g]; if (!pend || apercuU) return;
+    const z = g.split('|'), sea = z[0], type = z[1], at = z[2], L = (S.evLoc || {})[sea] || {};
+    const notes = Object.keys(pend).map(k => { const i = k.indexOf('|'), jid = k.slice(0, i), el = k.slice(i + 1), v = L[type + '|' + at + '|' + k] || { val: '' }; return { jid: jid, el: el, val: v.val, obs: v.obs || '' }; });
+    delete S.evPend[g];
+    const op = S.outbox.find(o => o.action === 'eval.notes' && o.meta && o.meta.g === g && o.cle !== opEnVol && !o.essais);
+    if (op) { const m = {}; op.donnees.notes.concat(notes).forEach(n => m[n.jid + '|' + n.el] = n); op.donnees.notes = Object.keys(m).map(k => m[k]); op.cree = new Date().toISOString(); }
+    else S.outbox.push({ cle: uuid(), action: 'eval.notes', donnees: { id: sea, type: type, at: at, notes: notes }, libelle: type === 'QCM' ? 'Correction du QCM ' + at : type === 'FINAL' ? 'Résultats corrigés' : 'Notes d\'atelier',
+      module: 'eval', meta: { auto: 'eval', g: g }, cree: new Date().toISOString() });
+    sauver(); majEtat(); traiterFile();
+  }
+  const evAttente = () => Object.keys(S.evPend || {}).length + S.outbox.filter(o => o.action === 'eval.notes').length;
+
+  /* ----- Calcul des résultats (même règle que le serveur) ----- */
+  function evResAtelier(at, nj) {
+    const v = []; let secu = false;
+    (at.lignes || []).forEach(l => { const n = nj['L:' + l.iid]; if (n && EV_RANG[n] !== undefined) { v.push(EV_RANG[n]); if (l.secu && n === 'NA') secu = true; } });
+    (at.libres || []).forEach(c => { const n = nj['C:' + c.id]; if (n && EV_RANG[n] !== undefined) v.push(EV_RANG[n]); });
+    if (!v.length) return ''; if (secu) return 'NA';
+    return evRes(v.reduce((a, x) => a + x, 0) / (v.length * 2) * 100);
+  }
+  function evResultats(s) {
+    const d = s.d || {}, N = evNotesDe(s), parJ = {};
+    const J = jid => parJ[jid] = parJ[jid] || { at: {}, ateliers: {}, qcmRep: null, qcmV: '', livret: {}, src: {}, final: {}, obs: {} };
+    Object.keys(N).forEach(k => {
+      const p = k.split('|'), type = p[0], at = p[1], jid = p[2], el = p.slice(3).join('|'), v = N[k].val; if (!v) return;
+      const o = J(jid);
+      if (type === 'ATELIER') { (o.at[at] = o.at[at] || {})[el] = v; if (el === '_obs') o.obs[at] = v; }
+      else if (type === 'QCM') { if (el !== '_rem') { o.qcmRep = o.qcmRep || {}; o.qcmRep[el] = v; o.qcmV = at; } }
+      else if (type === 'FINAL') o.final[el] = v;
+    });
+    const min = (a, b) => !a ? b : EV_RANG[a] <= EV_RANG[b] ? a : b;
+    Object.keys(parJ).forEach(jid => {
+      const o = parJ[jid];
+      (d.ateliers || []).forEach(at => {
+        const nj = o.at[at.id]; if (!nj) return;
+        const r = evResAtelier(at, nj); if (r) o.ateliers[at.id] = r;
+        (at.lignes || []).forEach(l => { const v = nj['L:' + l.iid]; if (EV_RANG[v] !== undefined) { o.livret[l.iid] = min(o.livret[l.iid], v); (o.src[l.iid] = o.src[l.iid] || []).push(at.nom + ' : ' + v); } });
+      });
+      if (o.qcmRep) {
+        let got = 0, max = 0; const parL = {};
+        (((d.qcm || {}).versions || {})[o.qcmV] || Object.keys(o.qcmRep)).forEach(qid => {
+          const q = evBanqueQ(qid), v = o.qcmRep[qid]; if (!q || !v) return;
+          const g = v === 'J' ? q.pts : v === 'P' ? q.pts / 2 : 0; got += g; max += q.pts;
+          if (q.iid) { const z = parL[q.iid] = parL[q.iid] || [0, 0]; z[0] += g; z[1] += q.pts; }
+        });
+        o.qcm = max ? { got: Math.round(got * 10) / 10, max: max, pct: Math.round(got / max * 100), res: evRes(got / max * 100) } : null;
+        Object.keys(parL).forEach(iid => { const p = Math.round(parL[iid][0] / parL[iid][1] * 100), r = evRes(p); o.livret[iid] = min(o.livret[iid], r); (o.src[iid] = o.src[iid] || []).push('QCM : ' + p + ' %'); });
+      }
+      Object.keys(o.final).forEach(iid => { o.livret[iid] = o.final[iid]; (o.src[iid] = o.src[iid] || []).push('corrigé : ' + o.final[iid]); });
+    });
+    return parJ;
+  }
+
+  /* ----- Binômes et rotation ----- */
+  /** Présents du soir pour les niveaux de la séance (présences de la Soirée), sinon tous les JSP actifs (hors pause). */
+  function evPresents(s) {
+    const E = S.dataE || {}, out = [], sources = [];
+    s.niveaux.forEach(n => {
+      const det = (E.seancesAppli || {})[s.date + '|' + n];
+      if (det && det.lignes && det.lignes.length) { sources.push(n); det.lignes.filter(l => l.pres !== 'Absent').forEach(l => out.push(l.jid)); }
+      else (E.jsp || []).filter(j => j.niveau === n && j.statut === 'Actif' && !enPause(j.id)).forEach(j => out.push(j.id));
+    });
+    return { jids: out.filter((x, i, a) => a.indexOf(x) === i), saisies: sources };
+  }
+  function evMelanger(l) { const a = l.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  function evTirer(jids, melange) {
+    const parN = {}; evMelanger(jids).forEach(j => (parN[evNivJ(j)] = parN[evNivJ(j)] || []).push(j));
+    const niv = Object.keys(parN).sort();
+    let ordre = [];
+    if (melange) { const tous = []; niv.slice().reverse().forEach(n => parN[n].forEach(j => tous.push(j))); while (tous.length > 1) ordre.push([tous.shift(), tous.pop()]); if (tous.length) ordre.push([tous.shift()]); }
+    else { const reste = []; niv.forEach(n => { const l = parN[n]; while (l.length > 1) ordre.push([l.shift(), l.shift()]); if (l.length) reste.push(l.shift()); }); while (reste.length > 1) ordre.push([reste.shift(), reste.shift()]); if (reste.length) ordre.push([reste.shift()]); }
+    const seul = ordre.findIndex(b => b.length === 1);
+    if (seul >= 0 && ordre.length > 1) { const j = ordre.splice(seul, 1)[0][0]; ordre[ordre.length - 1].push(j); } // nombre impair : un trinôme
+    return evMelanger(ordre);
+  }
+  const evNbTours = d => Math.max((d.binomes || []).length, (d.ateliers || []).length, 1);
+  function evAtelierDe(d, b, t) { const T = evNbTours(d), i = (b + t - 1) % T; return i < (d.ateliers || []).length ? i : -1; }
+  function evBinomeDe(d, a, t) { const T = evNbTours(d), b = ((a - (t - 1)) % T + T) % T; return b < (d.binomes || []).length ? b : -1; }
+  function evHeureTour(d, t) { const m = minutes(d.debut || '19:40'); return m == null ? '' : hhmm(m + (t - 1) * ((d.tour || 12) + (d.changement || 0))).replace(':', 'h'); }
+
+  /* ----- Chrono commun ----- */
+  function evChronoEtat(c) {
+    if (!c || !c.etat || c.etat === 'attente') return { etat: 'attente', reste: null, tour: c ? c.tour : null };
+    if (c.etat === 'fini') return { etat: 'fini', reste: 0, tour: c.tour };
+    const now = c.pauseA || evMaintenant(), reste = Math.round((c.duree - (now - c.debut)) / 1000);
+    return { etat: c.etat, reste: reste, tour: c.tour };
+  }
+  const evMmss = s => (s < 0 ? '+' : '') + pad(Math.floor(Math.abs(s) / 60)) + ':' + pad(Math.abs(s) % 60);
+  function evBipper(fort) {
+    try { if (navigator.vibrate) navigator.vibrate(fort ? [400, 150, 400, 150, 400] : [250, 120, 250]); } catch (e) { }
+    try {
+      const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+      const ctx = evBip.ctx = evBip.ctx || new A(), o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = fort ? 880 : 660; o.connect(g); g.connect(ctx.destination); g.gain.value = .25;
+      o.start(); o.stop(ctx.currentTime + (fort ? .9 : .4));
+    } catch (e) { }
+  }
+  function evMajTimers() {
+    clearInterval(evTimer); evTimer = null;
+    if (S.espaceEnc !== 'evaluation' || !EVD()) return;
+    const o = S.evOuvre, vivant = o && ['pilote', 'atelier', 'qcm', 'synthese'].indexOf(o.m) >= 0 ? evSeance(o.id) : null;
+    const tic = () => {
+      if (S.espaceEnc !== 'evaluation') { clearInterval(evTimer); evTimer = null; return; }
+      if (vivant && vivant.statut !== 'Validée') {
+        const e = evChronoEtat(vivant.d && vivant.d.chrono), el = document.getElementById('evChrono');
+        if (el && e.reste != null) { el.textContent = evMmss(e.reste); el.classList.toggle('fin', e.reste <= 60); el.classList.toggle('depasse', e.reste < 0); }
+        if (e.etat === 'marche') {
+          const k = vivant.id + '|' + e.tour;
+          if (e.reste <= 60 && e.reste > 0 && !evBip[k + '|1']) { evBip[k + '|1'] = 1; evBipper(false); }
+          if (e.reste <= 0 && !evBip[k + '|0']) { evBip[k + '|0'] = 1; evBipper(true); toast(e.tour === 0 ? 'Fin du QCM !' : 'Fin du tour ' + e.tour + ' : on change d\'atelier !'); }
+        }
+        if (Date.now() - evPollT > 15000 && navigator.onLine) { evPollT = Date.now(); evPollEtat(vivant.id); }
+      } else if (Date.now() - evSyncT > 120000 && navigator.onLine && !S.outbox.length) { evSyncT = Date.now(); evCharger(true); }
+    };
+    tic(); evTimer = setInterval(tic, 1000);
+  }
+
+  /* ----- Rendu ----- */
+  function evVues() { const D = EVD(); return evPeda() ? ['seances', 'quest', 'res', 'jsp'] : ['seances'].concat(D && (D.seances || []).some(s => s.statut === 'Validée') ? ['res'] : []); }
+  function rendreEval() {
+    if (!evVisible()) { S.espaceEnc = 'section'; sauver(); return rendre(); }
+    clearInterval(mcTimer); mcTimer = null;
+    const y = window.scrollY, D = EVD(), o = S.evOuvre;
+    if (!D || Date.now() - evSyncT > 60000) setTimeout(() => evCharger(true), 0);
+    let contenu, large = false;
+    if (!D) contenu = '<div class="vide">Chargement de l\'espace Évaluation…<br><span class="petit">Il faut du réseau la première fois.</span></div>';
+    else if (o && (o.m === 'fiche' || (o.m === 'prep' && !o.id && S.evEdit) || evSeance(o.id))) { large = ['synthese', 'plan', 'atelier', 'qcm'].indexOf(o.m) >= 0; contenu = evVueOuverte(o); }
+    else {
+      S.evOuvre = null;
+      const v = S.evVue = evVues().indexOf(S.evVue) >= 0 ? S.evVue : 'seances';
+      contenu = v === 'quest' ? evVueBanque() : v === 'res' ? evVueResultats() : v === 'jsp' ? evVueJsp() : evVueSeances();
+    }
+    const ong = (id, ic, lib) => '<button data-act="evvue" data-v="' + id + '" class="' + (S.evVue === id && !S.evOuvre ? 'actif' : '') + '"><span class="ico">' + ic + '</span>' + lib + '</button>';
+    const L = { seances: ['🎯', 'Séances'], quest: ['📝', 'Questions'], res: ['📊', 'Résultats'], jsp: ['🎓', 'JSP'] };
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Évaluation', moi().nom, basculeEnc(), 'ev') + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
+      '<main' + (large ? ' class="large"' : '') + '>' + contenu + '</main>' +
+      (S.evVue === 'quest' && !S.evOuvre && evPeda() ? '<button class="fab" data-act="evqnouv">＋ Question</button>' : '') +
+      '<nav class="nav">' + evVues().map(v => ong(v, L[v][0], L[v][1])).join('') + '</nav>';
+    window.scrollTo(0, y); majEtat(); majHaut(); evMajTimers();
+  }
+  function evVueOuverte(o) {
+    const s = evSeance(o.id);
+    switch (o.m) {
+      case 'prep': return evVuePrep(s);
+      case 'binomes': return evVueBinomes(s);
+      case 'plan': return evVuePlan(s);
+      case 'pilote': return evVuePilote(s);
+      case 'atelier': return evVueAtelier(s);
+      case 'qcm': return evVueQcm(s);
+      case 'synthese': return evVueSynthese(s);
+      case 'fiche': return evVueFicheJsp(o.jid);
+    }
+    S.evOuvre = null; return evVueSeances();
+  }
+  const evRetour = (lib, act, extra) => '<button class="btn lien" data-act="' + (act || 'evfermer') + '"' + (extra || '') + '>‹ ' + lib + '</button>';
+  const evNivBadges = l => l.map(n => '<span class="badge">' + n + '</span>').join(' ');
+  const EV_STATUT_CL = { 'Préparation': 'attente', 'En cours': 'revoir', 'Terminée': 'brouillon', 'Validée': 'valide' };
+
+  /* Séances */
+  function evVueSeances() {
+    const D = EVD(), peda = evPeda(), a = auj();
+    const l = (D.seances || []).slice().sort((x, y) => x.date.localeCompare(y.date));
+    const avenir = l.filter(s => s.statut !== 'Validée'), passees = l.filter(s => s.statut === 'Validée').reverse();
+    const visi = peda ? '<div class="bloc ev-visi' + (D.ouvert ? ' ouvert' : '') + '"><div class="ev-visi-l"><div><b>' + (D.ouvert ? '👁 Visible par tous' : '🔒 Masqué : toi seul le vois') + '</b>' +
+      '<div class="petit">' + (D.ouvert ? 'Encadrants : bouton « Évaluation » dans le bandeau. JSP : la photographie des séances validées.' : 'Encadrants et JSP ne voient rien de cet espace.') + '</div></div>' +
+      '<button class="interr' + (D.ouvert ? ' on' : '') + '" role="switch" aria-checked="' + !!D.ouvert + '" aria-label="Montrer l\'espace Évaluation à tous" data-act="evvisi"><span></span></button></div>' +
+      (!D.ouvert && avenir.some(s => s.date >= a && (s.d.ateliers || []).some(x => x.ev && x.ev !== moi().id)) ? '<div class="alerte" style="margin:10px 0 0">Pense à l\'ouvrir à tous avant la séance : sinon les évaluateurs ne verront pas leur atelier.</div>' : '') + '</div>' : '';
+    const carte = s => {
+      const r = s.role || {}, d = s.d || {}, nA = (d.ateliers || []).length, nB = (d.binomes || []).length;
+      const mesAt = (d.ateliers || []).filter(x => (r.ateliers || []).indexOf(x.id) >= 0);
+      let b = '';
+      if (peda) {
+        if (s.statut === 'Validée') b = '<button class="btn contour" data-act="evouvrir" data-m="synthese" data-id="' + s.id + '">Voir la synthèse</button>';
+        else b = '<button class="btn contour" data-act="evouvrir" data-m="prep" data-id="' + s.id + '">Préparer</button>' +
+          '<button class="btn contour" data-act="evouvrir" data-m="binomes" data-id="' + s.id + '">Binômes' + (nB ? ' (' + nB + ')' : '') + '</button>' +
+          (nB && nA ? '<button class="btn contour" data-act="evouvrir" data-m="plan" data-id="' + s.id + '">Plan</button>' : '') +
+          '<button class="btn principal" data-act="evouvrir" data-m="pilote" data-id="' + s.id + '">' + (s.statut === 'En cours' ? '⏱ Piloter' : '▶ Lancer') + '</button>' +
+          (s.statut !== 'Préparation' ? '<button class="btn vert" data-act="evouvrir" data-m="synthese" data-id="' + s.id + '">Synthèse</button>' : '');
+      } else if (s.statut !== 'Validée') {
+        b = mesAt.map(x => '<button class="btn principal" data-act="evouvrir" data-m="atelier" data-id="' + s.id + '" data-at="' + x.id + '">🎯 Mon atelier : ' + esc(x.nom) + '</button>').join('') +
+          (r.correcteur ? '<button class="btn principal" data-act="evouvrir" data-m="qcm" data-id="' + s.id + '">📝 Corriger le QCM</button>' : '') +
+          (r.pilote ? '<button class="btn contour" data-act="evouvrir" data-m="pilote" data-id="' + s.id + '">⏱ Chrono</button>' : '');
+      } else b = '<button class="btn contour" data-act="evvue" data-v="res">Voir les résultats</button>';
+      const e = evChronoEtat(d.chrono);
+      return '<div class="carte-l"><div class="ligne-haut"><span class="statut ' + (EV_STATUT_CL[s.statut] || '') + '">' + esc(s.statut) + '</span>' + evNivBadges(s.niveaux) +
+        (s.statut === 'En cours' && e.tour != null ? '<span class="petit">' + (e.tour === 0 ? 'QCM' : 'tour ' + e.tour) + '</span>' : '') + '</div>' +
+        '<div class="titre" style="margin-top:4px"><b>' + esc(s.titre) + '</b></div><div class="meta">' + esc(Maj(dateLongue(s.date))) +
+        (nA ? ' · ' + nA + ' atelier' + (nA > 1 ? 's' : '') : '') + (d.qcm && d.qcm.actif && Object.keys(d.qcm.versions || {}).length ? ' · QCM ' + d.qcm.duree + ' min' : '') + '</div>' +
+        (!peda && (mesAt.length || r.correcteur) && s.statut !== 'Validée' ? '<div class="petit" style="margin-top:4px">Ton rôle : ' + esc(mesAt.map(x => 'évaluateur « ' + x.nom + ' »').concat(r.correcteur ? ['correction du QCM'] : []).join(', ')) + '</div>' : '') +
+        '<div class="lead-b">' + b + '</div></div>';
+    };
+    return visi +
+      (peda ? '<div class="btns" style="margin:0 0 12px"><button class="btn principal" data-act="evnouvelle">＋ Nouvelle séance d\'évaluation</button></div>' : '') +
+      (avenir.length ? '<h3 class="ev-h">À venir et en cours</h3>' + avenir.map(carte).join('') : '<div class="vide">' + (peda ? 'Aucune séance en préparation.' : 'Aucune séance d\'évaluation pour toi en ce moment.') + '</div>') +
+      (passees.length ? '<h3 class="ev-h">Séances validées</h3>' + passees.slice(0, 12).map(carte).join('') : '');
+  }
+
+  /* Préparation (responsable pédagogique) */
+  function evEdit(s) {
+    if (!S.evEdit || S.evEdit.id !== (s ? s.id : null)) S.evEdit = s ? { id: s.id, date: s.date, titre: s.titre, niveaux: s.niveaux.slice(), d: evClone(s.d || {}) } : null;
+    return S.evEdit;
+  }
+  function evNouvelle() {
+    const d = { tour: 12, changement: 2, debut: '19:40', photo: true, pilote: moi().id, qcm: { actif: true, duree: 15, correcteur: '', versions: {} }, ateliers: [], binomes: [] };
+    S.evEdit = { id: null, tmp: 'n' + Date.now(), date: plusJours(auj(), 7), titre: 'Évaluation formative', niveaux: [], d: d, modif: true };
+    S.evOuvre = { m: 'prep', id: null }; sauver(); rendre(); window.scrollTo(0, 0);
+  }
+  function evVuePrep(s) {
+    const E = s ? evEdit(s) : S.evEdit; if (!E) { S.evOuvre = null; return evVueSeances(); }
+    const d = E.d, q = d.qcm = d.qcm || { actif: true, duree: 15, correcteur: '', versions: {} };
+    const pers = (S.data.personnes || []).filter(p => !p.renfort || p.code).map(p => ({ v: p.id, t: p.nom }));
+    const enAttente = S.outbox.some(o => o.action === 'eval.seance' && o.meta && o.meta.tmp && o.meta.tmp === E.tmp);
+    const nivQ = E.niveaux.length ? E.niveaux : [];
+    const versions = nivQ.map(n => {
+      const l = (q.versions[n] || []), pts = l.reduce((a, id) => a + ((evBanqueQ(id) || {}).pts || 0), 0);
+      return '<div class="ev-ver"><b>' + n + '</b><span class="petit">' + l.length + ' question' + (l.length > 1 ? 's' : '') + ' · ' + String(pts).replace('.', ',') + ' pt</span>' +
+        '<button class="btn contour" data-act="evqchoisir" data-v="' + n + '">Choisir</button></div>';
+    }).join('');
+    const ateliers = (d.ateliers || []).map((a, i) => {
+      const nL = (a.lignes || []).length, nS = (a.lignes || []).filter(l => l.secu).length, mau = E.niveaux.length && (a.lignes || []).some(l => !E.niveaux.some(n => evLigneOk(l.iid, n)));
+      return '<div class="ev-at"><div class="ev-at-t"><span class="ev-num">' + (i + 1) + '</span><input data-evf="at.nom" data-i="' + i + '" value="' + esc(a.nom) + '" placeholder="Nom de l\'atelier" aria-label="Nom de l\'atelier">' +
+        '<button class="btn lien" data-act="evatsuppr" data-i="' + i + '" aria-label="Retirer l\'atelier">✕</button></div>' +
+        '<div class="champs" style="margin-top:6px"><div class="champ"><label>Évaluateur</label><select data-act-change="evfsel" data-k="at.ev" data-i="' + i + '">' + options(pers, a.ev, '— à choisir —') + '</select></div>' +
+        '<div class="champ"><label>Lieu, matériel</label><input data-evf="at.lieu" data-i="' + i + '" value="' + esc(a.lieu || '') + '"></div></div>' +
+        (a.ev && (d.ateliers || []).filter(x => x.ev === a.ev).length > 1 ? '<div class="petit" style="color:var(--rouge-fonce)">⚠️ ' + esc(evPersonne(a.ev)) + ' a déjà un autre atelier pendant les mêmes tours.</div>' : '') +
+        '<div class="ev-at-l"><span>' + (nL ? nL + ' ligne' + (nL > 1 ? 's' : '') + ' du livret' + (nS ? ' · ' + nS + ' sécurité' : '') : '<b>Aucune ligne choisie</b>') + ((a.libres || []).length ? ' · ' + a.libres.length + ' critère(s) libre(s)' : '') + '</span>' +
+        '<button class="btn contour" data-act="evatlignes" data-i="' + i + '">Lignes notées</button></div>' + (mau ? '<div class="petit">Une ligne est hachurée pour tous les niveaux choisis : elle ne sera notée pour personne.</div>' : '') + '</div>';
+    }).join('');
+    const modeles = (EVD().modeles || []);
+    const fin = (() => { const m = minutes(d.debut); return m == null ? '' : hhmm(m + evNbTours(d) * (d.tour || 12) + (evNbTours(d) - 1) * (d.changement || 0)).replace(':', 'h'); })();
+    return evRetour('Séances') + '<h2 class="titre-vue">' + (E.id ? 'Préparer la séance' : 'Nouvelle séance') + (E.modif ? ' <span class="statut attente">non enregistrée</span>' : '') + '</h2>' +
+      '<div class="bloc"><div class="champs"><div class="champ large"><label>Titre</label><input data-evf="titre" value="' + esc(E.titre) + '"></div>' +
+      '<div class="champ"><label>Date</label><input type="date" data-evf="date" value="' + esc(E.date) + '"></div>' +
+      '<div class="champ"><label>Pilote du chrono</label><select data-act-change="evfsel" data-k="pilote">' + options(pers, d.pilote || moi().id) + '</select></div>' +
+      '<div class="champ large"><label>Niveaux évalués</label><div class="cases">' + NIVX.map(n => '<label><input type="checkbox" data-evniv="' + n + '"' + (E.niveaux.indexOf(n) >= 0 ? ' checked' : '') + '> ' + n + '</label>').join('') + '</div></div>' +
+      '<div class="champ large"><div class="cases"><label><input type="checkbox" data-evf="photo"' + (d.photo !== false ? ' checked' : '') + '> Montrer leur photographie aux JSP une fois la séance validée</label></div></div></div></div>' +
+      '<div class="bloc"><div class="bloc-tete"><h3>Le QCM papier</h3><div class="cases"><label><input type="checkbox" data-evf="qcm.actif"' + (q.actif !== false ? ' checked' : '') + '> Au programme</label></div></div>' +
+      (q.actif !== false ? '<div class="champs" style="margin-top:8px"><div class="champ"><label>Durée (min)</label><input type="number" min="5" max="60" data-evf="qcm.duree" value="' + esc(q.duree || 15) + '"></div>' +
+        '<div class="champ"><label>Corrigé par</label><select data-act-change="evfsel" data-k="qcm.correcteur">' + options(pers, q.correcteur, '— moi —') + '</select></div></div>' +
+        (nivQ.length ? '<div style="margin-top:8px">' + versions + '</div>' : '<p class="petit">Choisis d\'abord les niveaux : une version du QCM par niveau.</p>') +
+        (E.id ? '<div class="btns"><button class="btn contour" data-act="evimprimer" data-v="copies">🖨 Imprimer les copies</button><button class="btn contour" data-act="evimprimer" data-v="corrige">🖨 Imprimer le corrigé</button></div>' : '') : '') + '</div>' +
+      '<div class="bloc"><h3>Ateliers et évaluateurs</h3>' + (ateliers || '<p class="petit">Aucun atelier pour l\'instant.</p>') +
+      '<div class="btns"><button class="btn contour" data-act="evatajout">＋ Atelier</button>' + (modeles.length ? '<select data-act-change="evatmodele" aria-label="Atelier depuis un modèle"><option value="">＋ Depuis un modèle…</option>' + modeles.map(m => '<option value="' + esc(m.id) + '">' + esc(m.nom) + '</option>').join('') + '</select>' : '') + '</div></div>' +
+      '<div class="bloc"><h3>Rotation</h3><div class="champs"><div class="champ"><label>Début des ateliers</label><input type="time" data-evf="debut" value="' + esc(d.debut || '19:40') + '"></div>' +
+      '<div class="champ"><label>Durée d\'un tour (min)</label><input type="number" min="3" max="40" data-evf="tour" value="' + esc(d.tour || 12) + '"></div>' +
+      '<div class="champ"><label>Changement (min)</label><input type="number" min="0" max="10" data-evf="changement" value="' + esc(d.changement || 0) + '"></div></div>' +
+      '<p class="petit">' + evNbTours(d) + ' tour(s) · fin des ateliers vers ' + fin + (d.binomes && d.binomes.length ? ' · ' + d.binomes.length + ' binôme(s)' : ' · binômes à faire') + '</p></div>' +
+      '<div class="btns"><button class="btn principal" data-act="evenreg"' + (enAttente ? ' disabled' : '') + '>' + (enAttente ? 'Envoi en attente…' : 'Enregistrer') + '</button>' +
+      (E.id ? '<button class="btn contour" data-act="evouvrir" data-m="binomes" data-id="' + E.id + '">Binômes ›</button><button class="btn contour" data-act="evprevenir" data-id="' + E.id + '">📣 Prévenir les évaluateurs</button>' : '') + '</div>' +
+      (E.id ? '<div class="btns"><button class="btn lien" data-act="evsuppr" data-id="' + E.id + '">Supprimer la séance</button></div>' : '');
+  }
+  function evPanneauLignes(i) {
+    const E = S.evEdit, a = E && E.d.ateliers[i]; if (!a) return;
+    const nivs = E.niveaux.length ? E.niveaux : NIVX, q = (evSel.lq || '').toLowerCase();
+    const ref = ((S.dataE && S.dataE.ref) || Object.keys(EVD().lignes || {}).map(k => Object.assign({ id: k }, EVD().lignes[k])));
+    const pris = new Set((a.lignes || []).map(l => l.iid));
+    const prop = ref.filter(r => !pris.has(r.id) && nivs.some(n => String(r.niv).indexOf(n.slice(3)) >= 0) && (!q || (r.lib + ' ' + r.partie).toLowerCase().indexOf(q) >= 0)).slice(0, 40);
+    const nivTxt = r => NIVX.filter(n => String(r.niv || '').indexOf(n.slice(3)) >= 0).join(' ');
+    ouvrirPanneau('<h2>' + esc(a.nom || 'Atelier ' + (i + 1)) + '</h2><p class="petit">Le texte des lignes vient du livret fédéral (identique à GestJSP). Une ligne hachurée pour un niveau n\'est pas notée pour ses JSP.</p>' +
+      '<h3 style="margin:10px 0 4px">Lignes notées</h3>' + ((a.lignes || []).map((l, k) => '<div class="ev-lg"><div><div>' + esc(evLibLigne(l.iid)) + '</div><div class="petit">' + esc((evLigne(l.iid) || {}).partie || '') + ' · ' + esc(nivTxt(evLigne(l.iid) || {})) + '</div></div>' +
+        '<button class="ev-secu' + (l.secu ? ' on' : '') + '" data-act="evlsecu" data-i="' + i + '" data-k="' + k + '">Sécurité</button><button class="btn lien" data-act="evlsuppr" data-i="' + i + '" data-k="' + k + '" aria-label="Retirer">✕</button></div>').join('') || '<p class="petit">Aucune ligne.</p>') +
+      '<h3 style="margin:12px 0 4px">Critères libres (hors livret, non reportés)</h3>' + ((a.libres || []).map((c, k) => '<div class="ev-lg"><div>' + esc(c.lib) + '</div><button class="btn lien" data-act="evcsuppr" data-i="' + i + '" data-k="' + k + '">✕</button></div>').join('')) +
+      '<div class="ev-ajout"><input id="evLibre" placeholder="Ex. communication dans le binôme"><button class="btn contour" data-act="evcajout" data-i="' + i + '">Ajouter</button></div>' +
+      '<h3 style="margin:12px 0 4px">Ajouter une ligne du livret</h3><input class="ev-cherche" data-evlq="1" data-i="' + i + '" placeholder="Chercher (mot, partie)…" value="' + esc(evSel.lq || '') + '">' +
+      '<div id="evLgProp">' + prop.map(r => '<div class="ev-lg"><div><div>' + esc(r.lib) + '</div><div class="petit">' + esc(r.partie || '') + ' · ' + esc(nivTxt(r)) + '</div></div><button class="btn contour" data-act="evlajout" data-i="' + i + '" data-v="' + esc(r.id) + '">Ajouter</button></div>').join('') + '</div>' +
+      '<div class="btns"><button class="btn contour" data-act="evatmodsave" data-i="' + i + '">Garder comme modèle</button><button class="btn principal" data-act="evfermerlignes">Terminé</button></div>');
+  }
+  function evPanneauVersion(n) {
+    const E = S.evEdit, D = EVD(); if (!E) return;
+    const v = E.d.qcm.versions[n] = E.d.qcm.versions[n] || [];
+    const l = (D.banque || []).filter(q => q.actif && (q.niv.indexOf('TOUS') >= 0 || q.niv.indexOf(n) >= 0));
+    const th = {}; l.forEach(q => (th[q.theme || 'Sans thème'] = th[q.theme || 'Sans thème'] || []).push(q));
+    const pts = v.reduce((a, id) => a + ((evBanqueQ(id) || {}).pts || 0), 0);
+    ouvrirPanneau('<h2>QCM ' + n + '</h2><p class="petit">' + v.length + ' question(s) choisie(s) · ' + String(pts).replace('.', ',') + ' point(s). Les questions viennent de la banque d\'évaluation (onglet Questions).</p>' +
+      (l.length ? Object.keys(th).sort().map(t => '<h3 style="margin:10px 0 4px">' + esc(t) + '</h3>' + th[t].map(q => '<label class="ev-qc"><input type="checkbox" data-evqv="' + n + '" value="' + esc(q.id) + '"' + (v.indexOf(q.id) >= 0 ? ' checked' : '') + '><span>' + esc(q.q) +
+        '<small>' + esc(EV_TYPES.find(x => x[0] === q.type)[1]) + ' · ' + String(q.pts).replace('.', ',') + ' pt' + (q.iid ? ' · ' + esc(evLibLigne(q.iid)) : '') + '</small></span></label>').join('')).join('') :
+        '<div class="vide">Aucune question active pour ' + n + '. Ajoute-en dans l\'onglet Questions.</div>') +
+      '<div class="btns"><button class="btn principal" data-act="evfermerversion">Terminé</button></div>');
+  }
+  function evEditModif() { if (S.evEdit) S.evEdit.modif = true; sauver(); }
+  function evEnregistrer() {
+    const E = S.evEdit; if (!E) return;
+    if (!E.niveaux.length) { toast('Choisis au moins un niveau.', true); return; }
+    if ((E.d.ateliers || []).some(a => !String(a.nom || '').trim())) { toast('Chaque atelier doit avoir un nom.', true); return; }
+    E.modif = false;
+    ajouterOp('eval.seance', { seance: { id: E.id || undefined, date: E.date, titre: E.titre, niveaux: E.niveaux, d: E.d } }, 'Séance d\'évaluation « ' + E.titre + ' »', 'eval', E.id ? null : { tmp: E.tmp });
+  }
+
+  /* Binômes */
+  function evVueBinomes(s) {
+    if (!evPeda()) return evVueSeances();
+    const E = evEdit(s), d = E.d, pr = evPresents(s), b = d.binomes || [];
+    const dans = new Set(); b.forEach(x => x.forEach(j => dans.add(j)));
+    const hors = pr.jids.filter(j => !dans.has(j));
+    const sel = evSel.swap;
+    const nom = (j, i, k) => '<button class="ev-j' + (sel && sel[0] === i && sel[1] === k ? ' sel' : '') + '" data-act="evswap" data-i="' + i + '" data-k="' + k + '">' + esc(evNomJ(j)) + ' <span class="badge">' + esc(evNivJ(j)) + '</span></button>';
+    return evRetour('Séances') + '<h2 class="titre-vue">Binômes · ' + esc(s.titre) + (E.modif ? ' <span class="statut attente">non enregistrés</span>' : '') + '</h2>' +
+      '<div class="bloc"><div class="petit">' + (pr.saisies.length === s.niveaux.length ? 'Présents d\'après les présences de la soirée.' : pr.saisies.length ? 'Présences saisies pour ' + pr.saisies.join(', ') + ' ; les autres niveaux : tous les JSP actifs.' : 'Présences du soir pas encore saisies : tous les JSP actifs des niveaux de la séance sont proposés. Retire les absents ci-dessous.') + '</div>' +
+      '<div class="btns"><button class="btn principal" data-act="evtirer" data-v="1">🎲 Tirer en mélangeant les niveaux</button><button class="btn contour" data-act="evtirer" data-v="0">🎲 Tirer par niveau</button></div></div>' +
+      (b.length ? '<div class="bloc"><h3>' + b.length + ' binôme(s)</h3><p class="petit">Touche un JSP puis un autre pour les échanger. ✕ retire un JSP (absent).</p>' + b.map((x, i) => '<div class="ev-bin"><span class="ev-num">B' + (i + 1) + '</span><div class="ev-bin-j">' +
+        x.map((j, k) => nom(j, i, k) + '<button class="btn lien" data-act="evbinretire" data-i="' + i + '" data-k="' + k + '" aria-label="Retirer">✕</button>').join('') + '</div></div>').join('') + '</div>' : '') +
+      (hors.length ? '<div class="bloc"><h3>Pas dans un binôme</h3><div class="ev-bin-j">' + hors.map(j => '<button class="ev-j" data-act="evbinajout" data-v="' + esc(j) + '">＋ ' + esc(evNomJ(j)) + ' <span class="badge">' + esc(evNivJ(j)) + '</span></button>').join('') + '</div><p class="petit">Toucher un nom l\'ajoute au dernier binôme (trinôme), ou crée un binôme si le dernier en a déjà trois.</p></div>' : '') +
+      '<div class="btns"><button class="btn principal" data-act="evenreg">Enregistrer les binômes</button>' + (b.length && (d.ateliers || []).length ? '<button class="btn contour" data-act="evouvrir" data-m="plan" data-id="' + s.id + '">Plan de rotation ›</button>' : '') + '</div>';
+  }
+
+  /* Plan de rotation */
+  function evTablePlan(s, imprimer) {
+    const d = s.d, T = evNbTours(d), A = d.ateliers || [], B = d.binomes || [];
+    let h = '<table class="ev-plan"><thead><tr><th>Tour</th>' + A.map((a, i) => '<th>' + (i + 1) + ' · ' + esc(a.nom) + '<small>' + esc(evPersonne(a.ev) ? evCourt(evPersonne(a.ev)) : '—') + '</small></th>').join('') + '</tr></thead><tbody>';
+    if (d.qcm && d.qcm.actif && Object.keys(d.qcm.versions || {}).length) h += '<tr class="ev-plan-q"><td colspan="' + (A.length + 1) + '">QCM pour tous · ' + d.qcm.duree + ' min' + (d.qcm.correcteur ? ' · corrigé par ' + esc(evCourt(evPersonne(d.qcm.correcteur))) : '') + '</td></tr>';
+    for (let t = 1; t <= T; t++) {
+      h += '<tr><th>Tour ' + t + '<small>' + evHeureTour(d, t) + '</small></th>' + A.map((a, i) => { const b = evBinomeDe(d, i, t); return '<td' + (evSel.planB !== undefined && evSel.planB === b && !imprimer ? ' class="on"' : '') + '>' + (b < 0 ? '<span class="petit">—</span>' : '<b>B' + (b + 1) + '</b>' + B[b].map(j => '<div>' + esc(evNomJ(j)) + '</div>').join('')) + '</td>'; }).join('') + '</tr>';
+    }
+    const pauses = []; for (let t = 1; t <= T; t++) B.forEach((x, b) => { if (evAtelierDe(d, b, t) < 0) pauses.push('tour ' + t + ' : B' + (b + 1)); });
+    return h + '</tbody></table>' + (pauses.length ? '<p class="petit">En attente (plus de binômes que d\'ateliers) : ' + esc(pauses.join(' · ')) + '</p>' : '');
+  }
+  function evVuePlan(s) {
+    const d = s.d;
+    if (!(d.binomes || []).length || !(d.ateliers || []).length) return evRetour('Séances') + '<div class="vide">Il faut des ateliers et des binômes pour faire le plan.</div>';
+    return evRetour('Séances') + '<h2 class="titre-vue">Plan de rotation · ' + esc(s.titre) + '</h2>' +
+      '<div class="filtres"><button class="puce' + (evSel.planB === undefined ? ' actif' : '') + '" data-act="evplanb" data-v="">Tous</button>' + d.binomes.map((b, i) => '<button class="puce' + (evSel.planB === i ? ' actif' : '') + '" data-act="evplanb" data-v="' + i + '">B' + (i + 1) + '</button>').join('') + '</div>' +
+      '<div class="ev-scroll">' + evTablePlan(s) + '</div>' +
+      '<div class="btns"><button class="btn contour" data-act="evimprimer" data-v="plan">🖨 Imprimer le plan</button>' + (evPeda() ? '<button class="btn principal" data-act="evouvrir" data-m="pilote" data-id="' + s.id + '">⏱ Piloter la séance</button>' : '') + '</div>';
+  }
+
+  /* Pilotage */
+  function evVuePilote(s) {
+    const d = s.d, c = d.chrono, e = evChronoEtat(c), T = evNbTours(d), qcm = d.qcm && d.qcm.actif && Object.keys(d.qcm.versions || {}).length;
+    const etapes = (qcm ? [0] : []).concat(Array.from({ length: T }, (x, i) => i + 1));
+    const et = etapes.map(t => '<span class="' + (e.tour === t && e.etat !== 'fini' ? 'cur' : e.tour != null && (t < e.tour || e.etat === 'fini') ? 'fait' : '') + '">' + (t === 0 ? 'QCM' : 'T' + t) + '</span>').join('');
+    const comptes = (s.etat && s.etat.compte) || {};
+    const ats = (d.ateliers || []).map((a, i) => {
+      const b = e.tour >= 1 ? evBinomeDe(d, i, e.tour) : -1, n = comptes[a.id] || 0;
+      return '<div class="ev-live"><div><b>' + (i + 1) + ' · ' + esc(a.nom) + '</b><div class="petit">' + esc(evPersonne(a.ev) ? evCourt(evPersonne(a.ev)) : 'sans évaluateur') + (b >= 0 ? ' · B' + (b + 1) + ' ' + d.binomes[b].map(evNomJ).map(esc).join(', ') : '') + '</div></div><span class="statut ' + (n ? 'valide' : 'brouillon') + '">' + n + ' JSP noté' + (n > 1 ? 's' : '') + '</span></div>';
+    }).join('');
+    const btn = (cmd, lib, cl) => '<button class="btn ' + (cl || 'contour') + '" data-act="evchrono" data-v="' + cmd + '" data-id="' + s.id + '">' + lib + '</button>';
+    let boutons;
+    if (s.statut === 'Validée') boutons = '';
+    else if (!c || c.etat === 'attente') boutons = btn('demarrer', qcm ? '▶ Démarrer le QCM' : '▶ Démarrer le tour 1', 'principal');
+    else if (c.etat === 'fini') boutons = '<button class="btn vert" data-act="evouvrir" data-m="synthese" data-id="' + s.id + '">Voir la synthèse ›</button>';
+    else boutons = (c.etat === 'pause' ? btn('reprendre', '▶ Reprendre', 'principal') : btn('pause', '⏸ Pause')) + btn('moins', '−1 min') + btn('plus', '+1 min') +
+      btn('suivant', e.tour >= T ? '■ Terminer' : e.tour === 0 ? 'Tour 1 ›' : 'Tour ' + (e.tour + 1) + ' ›', 'principal');
+    return evRetour('Séances') + '<h2 class="titre-vue">' + esc(s.titre) + '</h2><div class="ev-etapes">' + et + '</div>' +
+      '<div class="bloc ev-chrono"><div class="petit">' + (e.etat === 'attente' ? 'Prêt à démarrer' : e.etat === 'fini' ? 'Séance terminée' : (e.tour === 0 ? 'QCM' : 'Tour ' + e.tour + ' sur ' + T) + (e.etat === 'pause' ? ' · en pause pour tous' : ' · chrono commun')) + '</div>' +
+      '<div class="ev-temps" id="evChrono">' + (e.reste != null ? evMmss(e.reste) : '--:--') + '</div><div class="btns">' + boutons + '</div>' +
+      '<p class="petit">Les téléphones des évaluateurs sonnent et vibrent à 1 minute de la fin puis au changement (s\'ils ont l\'appli ouverte).</p></div>' +
+      (navigator.onLine ? '' : '<div class="alerte">Pas de réseau : le chrono ne peut pas être piloté.</div>') +
+      '<div class="bloc"><h3>Les ateliers en direct</h3>' + ats + (qcm ? '<div class="ev-live"><div><b>Correction du QCM</b><div class="petit">' + esc(d.qcm.correcteur ? evCourt(evPersonne(d.qcm.correcteur)) : 'toi') + '</div></div><span class="statut ' + ((s.etat && s.etat.copies) ? 'valide' : 'brouillon') + '">' + ((s.etat && s.etat.copies) || 0) + ' copie(s)</span></div>' : '') +
+      '<div class="btns"><button class="btn contour" data-act="evouvrir" data-m="atelier" data-id="' + s.id + '">Noter un atelier</button>' + (qcm ? '<button class="btn contour" data-act="evouvrir" data-m="qcm" data-id="' + s.id + '">Corriger le QCM</button>' : '') + '</div></div>';
+  }
+
+  /* Mon atelier (évaluateur) */
+  function evVueAtelier(s) {
+    const d = s.d, r = s.role || {}, peda = evPeda();
+    const mes = (d.ateliers || []).filter(a => peda || (r.ateliers || []).indexOf(a.id) >= 0);
+    if (!mes.length) return evRetour('Séances') + '<div class="vide">Tu n\'as pas d\'atelier dans cette séance.</div>';
+    const o = S.evOuvre, a = mes.find(x => x.id === o.at) || mes[0]; o.at = a.id;
+    const ai = d.ateliers.indexOf(a), e = evChronoEtat(d.chrono), N = evNotesDe(s), valide = s.statut === 'Validée';
+    const k = s.id + '|' + a.id, auto = e.tour >= 1 ? evBinomeDe(d, ai, e.tour) : 0;
+    if (!evSel.bin || evSel.bin.k !== k || evSel.bin.tour !== e.tour) evSel.bin = { k: k, tour: e.tour, b: auto >= 0 ? auto : 0 };
+    const b = evSel.bin.b, bin = (d.binomes || [])[b] || [];
+    const suivant = e.tour >= 1 && e.tour < evNbTours(d) ? evBinomeDe(d, ai, e.tour + 1) : -1;
+    const avant = (EVD().avant || {});
+    const seg = (jid, el, cur) => ['A', 'EVA', 'NA'].map(v => '<button class="ev-n res-' + v + (cur === v ? ' on' : '') + '" data-act="evnote" data-jid="' + esc(jid) + '" data-el="' + esc(el) + '" data-v="' + v + '"' + (valide ? ' disabled' : '') + '>' + v + '</button>').join('');
+    const carteJ = jid => {
+      const niv = evNivJ(jid), nb = (a.lignes || []).filter(l => evLigneOk(l.iid, niv)).length + (a.libres || []).length;
+      const faits = (a.lignes || []).filter(l => evLigneOk(l.iid, niv) && (N['ATELIER|' + a.id + '|' + jid + '|L:' + l.iid] || {}).val).length + (a.libres || []).filter(c => (N['ATELIER|' + a.id + '|' + jid + '|C:' + c.id] || {}).val).length;
+      const tags = (() => { try { return JSON.parse((N['ATELIER|' + a.id + '|' + jid + '|_tags'] || {}).val || '[]'); } catch (x) { return []; } })();
+      const res = evResAtelier(a, (() => { const m = {}; Object.keys(N).forEach(x => { const p = x.split('|'); if (p[0] === 'ATELIER' && p[1] === a.id && p[2] === jid) m[p.slice(3).join('|')] = N[x].val; }); return m; })());
+      return '<div class="bloc ev-jc"><div class="ev-jc-t"><div><b>' + esc(evNomJ(jid)) + '</b> <span class="badge">' + esc(niv) + '</span></div><span class="statut ' + (faits === nb ? 'valide' : 'brouillon') + '">' + faits + ' / ' + nb + '</span>' + (res ? evBadge(res) : '') + '</div>' +
+        (a.lignes || []).map(l => {
+          const ok = evLigneOk(l.iid, niv), cur = (N['ATELIER|' + a.id + '|' + jid + '|L:' + l.iid] || {}).val || '', av = avant[jid + '|' + l.iid];
+          let avTxt = '';
+          if (ok) { if (!av) avTxt = 'Première évaluation de cette ligne'; else if (!cur) avTxt = 'Le résultat précédent s\'affiche après ta note'; else { const dlt = EV_RANG[cur] - EV_RANG[av[0]]; avTxt = (dlt > 0 ? '▲ En progrès : ' : dlt < 0 ? '▼ En baisse : ' : 'Comme la dernière fois : ') + av[0] + ' le ' + dFr(av[1]); } }
+          return '<div class="ev-l"><div class="ev-l-t">' + esc(evLibLigne(l.iid)) + (l.secu ? ' <span class="ev-secu on">Sécurité</span>' : '') + '</div>' +
+            (ok ? '<div class="ev-seg">' + seg(jid, 'L:' + l.iid, cur) + '</div><div class="petit ev-av' + (/▲/.test(avTxt) ? ' up' : /▼/.test(avTxt) ? ' down' : '') + '">' + esc(avTxt) + '</div>' : '<div class="ev-hach">Ligne hachurée en ' + esc(niv) + ' : pas notée</div>') + '</div>';
+        }).join('') +
+        (a.libres || []).map(c => '<div class="ev-l"><div class="ev-l-t">' + esc(c.lib) + ' <span class="petit">(hors livret)</span></div><div class="ev-seg">' + seg(jid, 'C:' + c.id, (N['ATELIER|' + a.id + '|' + jid + '|C:' + c.id] || {}).val || '') + '</div></div>').join('') +
+        '<div class="ev-tags">' + ['Hésitant', 'À l\'aise', 'Bon leader', 'Oubli d\'EPI', 'À revoir en APC'].map(t => '<button class="puce' + (tags.indexOf(t) >= 0 ? ' actif' : '') + '" data-act="evtag" data-jid="' + esc(jid) + '" data-v="' + esc(t) + '"' + (valide ? ' disabled' : '') + '>' + esc(t) + '</button>').join('') + '</div>' +
+        '<textarea class="ev-obs" data-evobs="' + esc(jid) + '" rows="2" placeholder="Observation (facultatif)"' + (valide ? ' disabled' : '') + '>' + esc((N['ATELIER|' + a.id + '|' + jid + '|_obs'] || {}).val || '') + '</textarea></div>';
+    };
+    return evRetour(peda ? 'Pilotage' : 'Séances', peda ? 'evouvrir' : 'evfermer', peda ? ' data-m="pilote" data-id="' + s.id + '"' : '') +
+      (mes.length > 1 ? '<div class="filtres">' + mes.map(x => '<button class="puce' + (x.id === a.id ? ' actif' : '') + '" data-act="evatchoix" data-v="' + x.id + '">' + esc(x.nom) + '</button>').join('') + '</div>' : '') +
+      '<div class="ev-bandeau"><div><b>' + (ai + 1) + ' · ' + esc(a.nom) + '</b><div class="petit">' + esc(s.titre) + '</div></div><div class="ev-bt"><span class="ev-temps-p" id="evChrono">' + (e.reste != null ? evMmss(e.reste) : '--:--') + '</span>' +
+      '<small>' + (e.etat === 'attente' ? 'pas commencé' : e.etat === 'fini' ? 'terminé' : e.tour === 0 ? 'QCM en cours' : 'tour ' + e.tour + ' / ' + evNbTours(d) + (e.etat === 'pause' ? ' · pause' : '')) + '</small></div></div>' +
+      (valide ? '<div class="alerte">Séance validée : les notes ne se modifient plus.</div>' : '') +
+      '<div class="filtres">' + (d.binomes || []).map((x, i) => '<button class="puce' + (i === b ? ' actif' : '') + (e.tour >= 1 && i === auto ? ' ev-maint' : '') + '" data-act="evbin" data-v="' + i + '">B' + (i + 1) + (e.tour >= 1 && i === auto ? ' · maintenant' : '') + '</button>').join('') + '</div>' +
+      (bin.length ? bin.map(carteJ).join('') : '<div class="vide">Pas de binôme à cet atelier pour ce tour.</div>') +
+      (suivant >= 0 ? '<p class="petit" style="text-align:center">Ensuite : B' + (suivant + 1) + ' · ' + esc(d.binomes[suivant].map(evNomJ).join(', ')) + '</p>' : '') +
+      '<div class="btns"><button class="btn contour" data-act="evbin" data-v="' + ((b + 1) % Math.max(1, (d.binomes || []).length)) + '">Binôme suivant ›</button></div>' +
+      '<p class="petit" style="text-align:center">' + (evAttente() ? '✎ ' + evAttente() + ' envoi(s) en attente : ils partent tout seuls dès que le réseau revient.' : '✓ Tout est enregistré.') + '</p>';
+  }
+
+  /* Correction du QCM */
+  function evVueQcm(s) {
+    const d = s.d, q = d.qcm || {}, vers = Object.keys(q.versions || {}), peda = evPeda();
+    if (!vers.length) return evRetour('Séances') + '<div class="vide">Pas de QCM dans cette séance.</div>';
+    const o = S.evOuvre, v = vers.indexOf(o.v) >= 0 ? o.v : vers[0]; o.v = v;
+    const qs = q.versions[v].map(evBanqueQ).filter(Boolean), N = evNotesDe(s), valide = s.statut === 'Validée';
+    const jsps = (() => { const l = []; (d.binomes || []).forEach(b => b.forEach(j => { if (evNivJ(j) === v) l.push(j); })); if (!l.length) evPresents(s).jids.forEach(j => { if (evNivJ(j) === v) l.push(j); }); return l; })();
+    const val = (jid, qid) => (N['QCM|' + v + '|' + jid + '|' + qid] || {}).val || '';
+    const score = jid => { let g = 0, m = 0, n = 0; qs.forEach(x => { const r = val(jid, x.id); if (r) { n++; g += r === 'J' ? x.pts : r === 'P' ? x.pts / 2 : 0; m += x.pts; } }); return { g: g, m: m, n: n }; };
+    const seg = (jid, qid) => [['J', '✓', 'Juste'], ['P', '½', 'Partiel'], ['F', '✗', 'Faux']].map(([k, t, l]) => '<button class="ev-n ev-' + k + (val(jid, qid) === k ? ' on' : '') + '" data-act="evqnote" data-jid="' + esc(jid) + '" data-q="' + esc(qid) + '" data-v="' + k + '" aria-label="' + l + '"' + (valide ? ' disabled' : '') + '>' + t + '</button>').join('');
+    const mode = evSel.qmode || 'copie';
+    let corps;
+    if (mode === 'copie') {
+      const jid = jsps.indexOf(o.jid) >= 0 ? o.jid : jsps[0]; o.jid = jid;
+      if (!jid) corps = '<div class="vide">Aucun JSP de ' + v + ' dans cette séance.</div>';
+      else {
+        const sc = score(jid), i = jsps.indexOf(jid), parL = {};
+        qs.forEach(x => { const r = val(jid, x.id); if (r && x.iid) { const z = parL[x.iid] = parL[x.iid] || [0, 0]; z[0] += r === 'J' ? x.pts : r === 'P' ? x.pts / 2 : 0; z[1] += x.pts; } });
+        corps = '<div class="ev-copie"><button class="btn contour" data-act="evqjsp" data-v="' + esc(jsps[(i - 1 + jsps.length) % jsps.length]) + '" aria-label="Copie précédente">‹</button><div><b>' + esc(evNomJ(jid)) + '</b><div class="petit">copie ' + (i + 1) + ' sur ' + jsps.length + '</div></div>' +
+          '<button class="btn contour" data-act="evqjsp" data-v="' + esc(jsps[(i + 1) % jsps.length]) + '" aria-label="Copie suivante">›</button></div>' +
+          qs.map((x, k) => '<div class="ev-q"><div class="ev-q-t"><b>Q' + (k + 1) + '</b> ' + esc(x.q) + '<div class="petit">' + String(x.pts).replace('.', ',') + ' pt · réponse : ' + esc(evCorrige(x)) + '</div></div><div class="ev-seg ev-seg3">' + seg(jid, x.id) + '</div></div>').join('') +
+          '<div class="bloc ev-score"><div class="ev-score-t"><span>Résultat</span><b>' + String(Math.round(sc.g * 10) / 10).replace('.', ',') + ' / ' + String(sc.m).replace('.', ',') + (sc.m ? ' · ' + Math.round(sc.g / sc.m * 100) + ' %' : '') + '</b></div>' +
+          Object.keys(parL).map(iid => { const p = Math.round(parL[iid][0] / parL[iid][1] * 100); return '<div class="ev-live"><span>' + esc(evLibLigne(iid)) + '</span><span>' + p + ' % ' + evBadge(evRes(p)) + '</span></div>'; }).join('') +
+          '<p class="petit">' + sc.n + ' / ' + qs.length + ' question(s) corrigée(s). 75 % et plus = A · 50 à 74 % = EVA · moins de 50 % = NA.</p>' +
+          '<div class="champ large"><label>Remarque pour le JSP</label><textarea data-evrem="' + esc(jid) + '" rows="2"' + (valide ? ' disabled' : '') + '>' + esc((N['QCM|' + v + '|' + jid + '|_rem'] || {}).val || '') + '</textarea></div></div>' +
+          '<div class="btns"><button class="btn principal" data-act="evqjsp" data-v="' + esc(jsps[(i + 1) % jsps.length]) + '">Copie suivante ›</button></div>';
+      }
+    } else {
+      const qid = qs.some(x => x.id === o.q) ? o.q : (qs[0] || {}).id; o.q = qid;
+      const x = evBanqueQ(qid), k = qs.indexOf(x);
+      corps = '<div class="filtres">' + qs.map((z, i) => '<button class="puce' + (z.id === qid ? ' actif' : '') + '" data-act="evqq" data-v="' + esc(z.id) + '">Q' + (i + 1) + '</button>').join('') + '</div>' +
+        (x ? '<div class="bloc"><b>Q' + (k + 1) + '</b> ' + esc(x.q) + '<div class="petit">Réponse : ' + esc(evCorrige(x)) + '</div></div>' + jsps.map(j => '<div class="ev-q"><div class="ev-q-t"><b>' + esc(evNomJ(j)) + '</b></div><div class="ev-seg ev-seg3">' + seg(j, x.id) + '</div></div>').join('') : '');
+      const reussite = x ? jsps.filter(j => val(j, x.id) === 'J').length : 0, notes = x ? jsps.filter(j => val(j, x.id)).length : 0;
+      if (x && notes) corps += '<p class="petit">Réussie par ' + reussite + ' JSP sur ' + notes + ' corrigé(s).</p>';
+    }
+    return evRetour(peda ? 'Pilotage' : 'Séances', peda ? 'evouvrir' : 'evfermer', peda ? ' data-m="pilote" data-id="' + s.id + '"' : '') +
+      '<h2 class="titre-vue">Correction du QCM</h2>' + (valide ? '<div class="alerte">Séance validée : la correction ne se modifie plus.</div>' : '') +
+      (vers.length > 1 ? '<div class="filtres">' + vers.map(x => '<button class="puce' + (x === v ? ' actif' : '') + '" data-act="evqver" data-v="' + x + '">' + x + '</button>').join('') + '</div>' : '') +
+      '<div class="seg" style="margin-bottom:10px"><button class="seg-b' + (mode === 'copie' ? ' on présent' : '') + '" data-act="evqmode" data-v="copie">Par copie</button><button class="seg-b' + (mode === 'question' ? ' on présent' : '') + '" data-act="evqmode" data-v="question">Par question (toute la pile)</button></div>' +
+      corps + '<p class="petit" style="text-align:center">' + (evAttente() ? '✎ ' + evAttente() + ' envoi(s) en attente' : '✓ Tout est enregistré.') + '</p>';
+  }
+  function evCorrige(q) { if (q.type === 'courte') return q.rep[0] || ''; return q.bonnes.map(i => 'ABCD'.charAt(i) + (q.rep[i] ? ' (' + q.rep[i] + ')' : '')).join(', '); }
+
+  /* Synthèse et validation (responsable pédagogique) */
+  function evVueSynthese(s) {
+    if (!evPeda()) return evVueSeances();
+    const d = s.d, R = evResultats(s), A = d.ateliers || [], qcm = d.qcm && d.qcm.actif && Object.keys(d.qcm.versions || {}).length;
+    const jsps = []; (d.binomes || []).forEach(b => b.forEach(j => jsps.indexOf(j) < 0 && jsps.push(j))); Object.keys(R).forEach(j => jsps.indexOf(j) < 0 && jsps.push(j));
+    jsps.sort((x, y) => evNivJ(x).localeCompare(evNivJ(y)) || evNomJ(x).localeCompare(evNomJ(y), 'fr'));
+    let nA = 0, nE = 0, nN = 0, manque = [];
+    jsps.forEach(j => { const r = R[j]; if (r) Object.values(r.livret).forEach(v => v === 'A' ? nA++ : v === 'EVA' ? nE++ : nN++); A.forEach(a => { const b = (d.binomes || []).findIndex(x => x.indexOf(j) >= 0); if (b >= 0 && !(r && r.ateliers[a.id])) manque.push(evNomJ(j) + ' · ' + a.nom); }); });
+    const valide = s.statut === 'Validée';
+    const tab = '<div class="ev-scroll"><table class="ev-syn"><thead><tr><th>JSP</th>' + (qcm ? '<th>QCM</th>' : '') + A.map(a => '<th>' + esc(a.nom) + '</th>').join('') + '<th>Livret</th></tr></thead><tbody>' +
+      jsps.map(j => { const r = R[j] || { ateliers: {}, livret: {} }, lv = Object.values(r.livret);
+        return '<tr><th><button class="btn lien" data-act="evsyndet" data-jid="' + esc(j) + '">' + esc(evNomJ(j)) + '</button><small>' + esc(evNivJ(j)) + '</small></th>' +
+          (qcm ? '<td>' + (r.qcm ? evBadge(r.qcm.res) + '<small>' + r.qcm.pct + ' %</small>' : '<span class="petit">—</span>') + '</td>' : '') +
+          A.map(a => '<td>' + (r.ateliers[a.id] ? evBadge(r.ateliers[a.id]) : '<span class="petit">—</span>') + '</td>').join('') +
+          '<td class="ev-mini">' + (lv.length ? ['A', 'EVA', 'NA'].map(x => '<b class="res-' + x + '" title="' + x + '">' + lv.filter(y => y === x).length + '</b>').join('') : '<span class="petit">—</span>') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    return evRetour('Séances') + '<h2 class="titre-vue">Synthèse · ' + esc(s.titre) + '</h2><div class="petit" style="margin:-6px 2px 10px">' + esc(Maj(dateLongue(s.date))) + ' · ' + evNivBadges(s.niveaux) + '</div>' +
+      '<div class="bloc"><div class="ev-rep"><span class="res-A">A ' + nA + '</span><span class="res-EVA">EVA ' + nE + '</span><span class="res-NA">NA ' + nN + '</span></div><p class="petit">Résultats qui iront au livret (une valeur par JSP et par ligne). Touche un JSP pour le détail et corriger une ligne.</p></div>' +
+      tab + (manque.length ? '<div class="alerte">' + manque.length + ' passage(s) non noté(s) : ' + esc(manque.slice(0, 6).join(' ; ')) + (manque.length > 6 ? '…' : '') + '. Ces passages n\'auront pas de résultat : prévois un rattrapage.</div>' : '') +
+      (evAttente() ? '<div class="alerte">✎ ' + evAttente() + ' envoi(s) de notes en attente : ils partiront avant la validation.</div>' : '') +
+      (valide ? '<div class="bloc"><b>✓ Validée</b>' + (d.valideLe ? ' le ' + dFr(String(d.valideLe).slice(0, 10)) : '') + (d.validePar ? ' par ' + esc(d.validePar) : '') + '<p class="petit">Les résultats sont au livret et dans « À reporter GestJSP ». Les NA ont créé leurs APC.</p><div class="btns"><button class="btn contour" data-act="evrouvrir" data-id="' + s.id + '">Rouvrir pour corriger</button></div></div>' :
+        '<div class="bloc"><h3>Valider la séance</h3><p class="petit">Les résultats vont au livret de chaque JSP, les NA proposent des APC (de groupe s\'ils sont plusieurs), et les lignes s\'ajoutent à « À reporter GestJSP ».</p>' +
+        '<label class="cases" style="font-weight:400"><input type="checkbox" id="evPhoto"' + (d.photo !== false ? ' checked' : '') + '> Montrer leur photographie aux JSP</label>' +
+        '<div class="btns"><button class="btn vert" data-act="evvalider" data-id="' + s.id + '">✓ Valider la séance</button></div></div>');
+  }
+  function evPanneauDetail(s, jid) {
+    const R = evResultats(s)[jid] || { ateliers: {}, livret: {}, src: {}, obs: {} }, N = evNotesDe(s), valide = s.statut === 'Validée';
+    const lignes = Object.keys(R.livret);
+    const fin = iid => (N['FINAL||' + jid + '|' + iid] || {}).val || '';
+    ouvrirPanneau('<h2>' + esc(evNomJ(jid)) + ' · ' + esc(evNivJ(jid)) + '</h2>' +
+      (R.qcm ? '<p>QCM : <b>' + String(R.qcm.got).replace('.', ',') + ' / ' + String(R.qcm.max).replace('.', ',') + '</b> (' + R.qcm.pct + ' %) ' + evBadge(R.qcm.res) + '</p>' : '') +
+      (s.d.ateliers || []).filter(a => R.ateliers[a.id]).map(a => '<div class="ev-live"><span>' + esc(a.nom) + (R.obs[a.id] ? '<small class="petit"> · ' + esc(R.obs[a.id]) + '</small>' : '') + '</span>' + evBadge(R.ateliers[a.id]) + '</div>').join('') +
+      '<h3 style="margin:12px 0 4px">Ce qui ira au livret</h3>' + (lignes.length ? lignes.map(iid => '<div class="ev-l"><div class="ev-l-t">' + esc(evLibLigne(iid)) + '<div class="petit">' + esc((R.src[iid] || []).join(' · ')) + '</div></div>' +
+        '<div class="ev-seg">' + ['A', 'EVA', 'NA'].map(v => '<button class="ev-n res-' + v + (R.livret[iid] === v ? ' on' : '') + '" data-act="evfinal" data-jid="' + esc(jid) + '" data-el="' + esc(iid) + '" data-v="' + v + '"' + (valide ? ' disabled' : '') + '>' + v + '</button>').join('') +
+        (fin(iid) && !valide ? '<button class="btn lien" data-act="evfinal" data-jid="' + esc(jid) + '" data-el="' + esc(iid) + '" data-v="">auto</button>' : '') + '</div></div>').join('') : '<p class="petit">Rien de noté pour ce JSP.</p>') +
+      '<p class="petit">Une ligne notée par un atelier et par le QCM garde le résultat le plus bas ; tu peux le corriger ici avant de valider.</p><div class="btns"><button class="btn principal" data-act="fermer">Fermer</button></div>');
+  }
+
+  /* Banque de questions (responsable pédagogique) */
+  function evVueBanque() {
+    const D = EVD(), q = evQ.trim().toLowerCase();
+    const l = (D.banque || []).filter(x => (evNivF === 'Tous' || x.niv.indexOf(evNivF) >= 0 || x.niv.indexOf('TOUS') >= 0) && (!q || (x.q + ' ' + x.theme + ' ' + x.rep.join(' ')).toLowerCase().indexOf(q) >= 0));
+    const th = {}; l.forEach(x => (th[x.theme || 'Sans thème'] = th[x.theme || 'Sans thème'] || []).push(x));
+    return '<h2 class="titre-vue">Banque des QCM d\'évaluation</h2><p class="petit">Questions exigeantes, à part du quiz d\'entraînement des JSP. Tu peux aussi en coller dans l\'onglet « Banque QCM évaluation » du Sheet du livret.</p>' +
+      '<div class="filtres">' + ['Tous'].concat(NIVX).map(n => '<button class="puce' + (evNivF === n ? ' actif' : '') + '" data-act="evnivf" data-v="' + n + '">' + n + '</button>').join('') + '</div>' +
+      '<input class="ev-cherche" data-evq="1" placeholder="Chercher une question…" value="' + esc(evQ) + '">' +
+      '<div id="evBanqueRes">' + evListeBanque(th) + '</div>';
+  }
+  function evListeBanque(th) {
+    const k = Object.keys(th).sort();
+    return k.length ? k.map(t => '<h3 class="ev-h">' + esc(t) + ' <span class="petit">' + th[t].length + '</span></h3>' + th[t].map(x => '<button class="carte ev-bq' + (x.actif ? '' : ' inactive') + '" data-act="evqmodif" data-v="' + esc(x.id) + '"><div class="corps"><div>' + esc(x.q) + '</div>' +
+      '<div class="meta">' + esc(x.niv.join(', ')) + ' · ' + esc(EV_TYPES.find(z => z[0] === x.type)[1]) + ' · ' + String(x.pts).replace('.', ',') + ' pt' + (x.iid ? ' · ' + esc(evLibLigne(x.iid)) : '') + (x.actif ? '' : ' · <b>inactive</b>') + '</div></div></button>').join('')).join('') :
+      '<div class="vide">Aucune question' + (evQ ? ' trouvée' : ' pour l\'instant : touche « ＋ Question »') + '.</div>';
+  }
+  function evPanneauQuestion(id) {
+    const x = id ? evBanqueQ(id) : null;
+    evQform = x ? evClone(x) : { id: '', niv: evNivF !== 'Tous' ? [evNivF] : ['TOUS'], theme: '', iid: '', type: 'une', q: '', rep: ['', '', '', ''], bonnes: [], pts: 1, expl: '', actif: true };
+    const f = evQform, ref = ((S.dataE && S.dataE.ref) || []).slice().sort((a, b) => a.ordre - b.ordre);
+    const themes = [...new Set((EVD().banque || []).map(z => z.theme).filter(String))].sort();
+    ouvrirPanneau('<h2>' + (x ? 'Modifier la question ' + esc(x.id) : 'Nouvelle question') + '</h2><form id="evQf" onsubmit="return false">' +
+      '<div class="champ large"><label>Niveaux</label><div class="cases">' + ['TOUS'].concat(NIVX).map(n => '<label><input type="checkbox" name="niv" value="' + n + '"' + (f.niv.indexOf(n) >= 0 ? ' checked' : '') + '> ' + (n === 'TOUS' ? 'Tous' : n) + '</label>').join('') + '</div></div>' +
+      '<div class="champs" style="margin-top:8px"><div class="champ"><label>Thème</label><input name="theme" list="evThemes" value="' + esc(f.theme) + '"><datalist id="evThemes">' + themes.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist></div>' +
+      '<div class="champ"><label>Type</label><select name="type" data-act-change="evqtype">' + options(EV_TYPES.map(t => ({ v: t[0], t: t[1] })), f.type) + '</select></div>' +
+      '<div class="champ large"><label>Question</label><textarea name="q" rows="3">' + esc(f.q) + '</textarea></div>' +
+      '<div class="champ large" id="evQrep">' + evRepHtml(f) + '</div>' +
+      '<div class="champ"><label>Points</label><input name="pts" type="number" min="0.5" max="20" step="0.5" value="' + esc(f.pts) + '"></div>' +
+      '<div class="champ"><label>Ligne du livret évaluée</label><select name="iid">' + '<option value="">— aucune —</option>' + ref.map(r => '<option value="' + esc(r.id) + '"' + (r.id === f.iid ? ' selected' : '') + '>' + esc((r.partie ? r.partie + ' · ' : '') + r.lib) + '</option>').join('') + '</select></div>' +
+      '<div class="champ large"><label>Explication (sur le corrigé)</label><textarea name="expl" rows="2">' + esc(f.expl) + '</textarea></div>' +
+      '<div class="champ large"><label class="cases" style="font-weight:400"><input type="checkbox" name="actif"' + (f.actif ? ' checked' : '') + '> Active (proposée pour les QCM)</label></div></div></form>' +
+      '<div class="btns"><button class="btn principal" data-act="evqok">Enregistrer</button>' + (x ? '<button class="btn lien" data-act="evqsuppr" data-v="' + esc(x.id) + '">Supprimer</button>' : '') + '</div>');
+  }
+  function evRepHtml(f) {
+    if (f.type === 'vraifaux') return '<label>Bonne réponse</label><div class="cases">' + ['Vrai', 'Faux'].map((t, i) => '<label><input type="radio" name="bon" value="' + i + '"' + (f.bonnes[0] === i ? ' checked' : '') + '> ' + t + '</label>').join('') + '</div>';
+    if (f.type === 'courte') return '<label>Réponse attendue (pour le corrigé)</label><input name="r0" value="' + esc(f.rep[0] || '') + '">';
+    const multi = f.type === 'plusieurs';
+    return '<label>Réponses · coche ' + (multi ? 'les bonnes' : 'la bonne') + '</label>' + [0, 1, 2, 3].map(i => '<div class="ev-rep-l"><input type="' + (multi ? 'checkbox' : 'radio') + '" name="bon" value="' + i + '"' + (f.bonnes.indexOf(i) >= 0 ? ' checked' : '') + ' aria-label="Bonne réponse ' + 'ABCD'.charAt(i) + '"><b>' + 'ABCD'.charAt(i) + '</b><input name="r' + i + '" value="' + esc(f.rep[i] || '') + '"' + (i > 1 ? ' placeholder="(facultatif)"' : '') + '></div>').join('');
+  }
+  function evLireQform() {
+    const f = document.getElementById('evQf'); if (!f || !evQform) return null;
+    const x = evQform; x.niv = [...f.querySelectorAll('input[name=niv]:checked')].map(i => i.value); x.theme = f.theme.value.trim(); x.type = f.type.value; x.q = f.q.value.trim();
+    x.pts = Number(String(f.pts.value).replace(',', '.')) || 1; x.iid = f.iid.value; x.expl = f.expl.value.trim(); x.actif = f.actif.checked;
+    x.rep = [0, 1, 2, 3].map(i => f['r' + i] ? f['r' + i].value.trim() : (x.rep[i] || ''));
+    x.bonnes = [...f.querySelectorAll('input[name=bon]:checked')].map(i => Number(i.value));
+    return x;
+  }
+
+  /* Résultats et suivi des JSP */
+  function evValidees() { return ((EVD() || {}).seances || []).filter(s => s.statut === 'Validée').sort((a, b) => a.date.localeCompare(b.date)); }
+  function evPctA(lv) { const v = Object.values(lv || {}); return v.length ? Math.round(v.filter(x => x === 'A').length / v.length * 100) : null; }
+  /** Pour chaque JSP : résultats de chaque séance validée, et évolution entre les deux dernières où il apparaît. */
+  function evParJsp() {
+    const out = {};
+    evValidees().forEach(s => { const R = evResultats(s); Object.keys(R).forEach(j => (out[j] = out[j] || []).push({ s: s, r: R[j] })); });
+    Object.keys(out).forEach(j => {
+      const l = out[j], der = l[l.length - 1], av = l[l.length - 2];
+      let up = 0, down = 0;
+      if (av) Object.keys(der.r.livret).forEach(iid => { if (av.r.livret[iid] !== undefined) { const dl = EV_RANG[der.r.livret[iid]] - EV_RANG[av.r.livret[iid]]; if (dl > 0) up++; if (dl < 0) down++; } });
+      l.tendance = !av ? '' : down > up ? 'down' : up > down ? 'up' : 'eq'; l.up = up; l.down = down;
+    });
+    return out;
+  }
+  function evVueResultats() {
+    const V = evValidees(), peda = evPeda();
+    if (!V.length) return '<div class="vide">Aucune séance validée pour l\'instant.</div>';
+    const filt = evNivF !== 'Tous' ? evNivF : null, garde = j => (!filt || evNivJ(j) === filt);
+    const barres = V.slice(-8).map(s => { const R = evResultats(s), v = []; Object.keys(R).filter(garde).forEach(j => Object.values(R[j].livret).forEach(x => v.push(x)));
+      const n = v.length || 1, a = v.filter(x => x === 'A').length, e = v.filter(x => x === 'EVA').length, na = v.filter(x => x === 'NA').length;
+      return '<div class="ev-barre"><div class="ev-barre-c"><span class="ev-fN" style="flex:' + na + '"></span><span class="ev-fE" style="flex:' + e + '"></span><span class="ev-fA" style="flex:' + a + '"></span></div><small>' + dFr(s.date).slice(0, 5) + '</small><small><b>' + Math.round(a / n * 100) + ' %</b></small></div>'; }).join('');
+    const der = V[V.length - 1], Rd = evResultats(der), parL = {};
+    Object.keys(Rd).filter(garde).forEach(j => Object.keys(Rd[j].livret).forEach(iid => { const z = parL[iid] = parL[iid] || [0, 0]; z[1]++; if (Rd[j].livret[iid] === 'A') z[0]++; }));
+    const faibles = Object.keys(parL).filter(k => parL[k][1] >= 2).sort((a, b) => parL[a][0] / parL[a][1] - parL[b][0] / parL[b][1]).slice(0, 5);
+    const P = evParJsp(), tend = { up: [], down: [], eq: [] };
+    Object.keys(P).filter(garde).forEach(j => { if (P[j].tendance) tend[P[j].tendance].push(j); });
+    let rates = '';
+    if (peda) {
+      const st = {}; V.slice(-3).forEach(s => (s.notes || []).forEach(n => { if (n[0] !== 'QCM' || n[3] === '_rem' || (filt && evNivJ(n[2]) !== filt)) return; const z = st[n[3]] = st[n[3]] || [0, 0]; z[1]++; if (n[4] === 'J') z[0]++; }));
+      const l = Object.keys(st).filter(k => st[k][1] >= 2 && evBanqueQ(k)).sort((a, b) => st[a][0] / st[a][1] - st[b][0] / st[b][1]).slice(0, 5);
+      if (l.length) rates = '<div class="bloc"><h3>Questions les plus ratées</h3>' + l.map(k => '<div class="ev-live"><span>' + esc(evBanqueQ(k).q) + '</span><b>' + Math.round(st[k][0] / st[k][1] * 100) + ' %</b></div>').join('') + '<p class="petit">Taux de réussite sur les trois dernières séances.</p></div>';
+    }
+    return '<h2 class="titre-vue">Résultats</h2><div class="filtres">' + ['Tous'].concat(NIVX).map(n => '<button class="puce' + (evNivF === n ? ' actif' : '') + '" data-act="evnivf" data-v="' + n + '">' + n + '</button>').join('') + '</div>' +
+      '<div class="bloc"><h3>Photographie de chaque séance</h3><div class="ev-barres">' + barres + '</div><p class="petit">Part de A dans les résultats versés au livret (rouge NA, orange EVA, vert A).</p></div>' +
+      '<div class="bloc"><h3>Progrès et régressions</h3><div class="ev-rep"><span class="res-A">▲ ' + tend.up.length + ' en progrès</span><span>● ' + tend.eq.length + ' stables</span><span class="res-EVA">▼ ' + tend.down.length + ' en baisse</span></div>' +
+      (tend.down.length ? '<p class="petit" style="margin-top:8px">En baisse : ' + tend.down.map(j => peda ? '<button class="btn lien" data-act="evfiche" data-jid="' + esc(j) + '">' + esc(evNomJ(j)) + '</button>' : esc(evNomJ(j))).join(', ') + '</p>' : '') + '<p class="petit">Comparaison des mêmes lignes entre les deux dernières séances de chaque JSP.</p></div>' +
+      (faibles.length ? '<div class="bloc"><h3>Points faibles du groupe · ' + esc(dFr(der.date)) + '</h3>' + faibles.map(k => { const p = Math.round(parL[k][0] / parL[k][1] * 100); return '<div class="ev-live"><span>' + esc(evLibLigne(k)) + '</span><span>' + p + ' % A</span></div><div class="mc-av"><span style="width:' + p + '%"></span></div>'; }).join('') + '<p class="petit">Sous 50 % : une reprise collective vaut mieux que des APC un par un.</p></div>' : '') + rates;
+  }
+  function evVueJsp() {
+    const P = evParJsp(), q = evQ.trim().toLowerCase();
+    const l = ((S.dataE && S.dataE.jsp) || []).filter(j => j.statut === 'Actif' && (evNivF === 'Tous' || j.niveau === evNivF) && (!q || nomJsp(j).toLowerCase().indexOf(q) >= 0))
+      .sort((a, b) => a.niveau.localeCompare(b.niveau) || nomJsp(a).localeCompare(nomJsp(b), 'fr'));
+    const T = { up: ['▲ progrès', 'valide'], down: ['▼ baisse', 'revoir'], eq: ['● stable', 'brouillon'] };
+    return '<h2 class="titre-vue">JSP · séances d\'évaluation</h2><div class="filtres">' + ['Tous'].concat(NIVX).map(n => '<button class="puce' + (evNivF === n ? ' actif' : '') + '" data-act="evnivf" data-v="' + n + '">' + n + '</button>').join('') + '</div>' +
+      l.map(j => { const h = P[j.id], der = h ? h[h.length - 1] : null, p = der ? evPctA(der.r.livret) : null;
+        return '<button class="carte" data-act="evfiche" data-jid="' + esc(j.id) + '"><div class="corps"><div class="titre">' + esc(evNomJ(j.id)) + ' <span class="badge">' + esc(j.niveau) + '</span></div>' +
+          '<div class="meta">' + (der ? h.length + ' séance(s) · dernière : ' + (p == null ? '—' : p + ' % A') : 'pas encore évalué en séance') + '</div></div>' + (h && h.tendance ? '<span class="statut ' + T[h.tendance][1] + '">' + T[h.tendance][0] + '</span>' : '') + '</button>'; }).join('');
+  }
+  function evVueFicheJsp(jid) {
+    const h = evParJsp()[jid] || [];
+    return evRetour('JSP', 'evvue', ' data-v="jsp"') + '<h2 class="titre-vue">' + esc(evNomJ(jid)) + ' <span class="badge">' + esc(evNivJ(jid)) + '</span></h2>' +
+      (h.tendance ? '<div class="bloc"><div class="ev-rep"><span class="res-A">▲ ' + h.up + ' ligne(s) en progrès</span><span class="res-EVA">▼ ' + h.down + ' en baisse</span></div><p class="petit">Par rapport à la séance précédente, sur les mêmes lignes du livret.</p></div>' : '') +
+      (h.length ? h.slice().reverse().map((x, k, arr) => { const prev = arr[k + 1];
+        return '<div class="bloc"><div class="bloc-tete"><h3>' + esc(x.s.titre) + '</h3><span class="petit">' + dFr(x.s.date) + '</span></div>' +
+          (x.r.qcm ? '<div class="ev-live"><span>QCM</span><span>' + x.r.qcm.pct + ' % ' + evBadge(x.r.qcm.res) + '</span></div>' : '') +
+          (x.s.d.ateliers || []).filter(a => x.r.ateliers[a.id]).map(a => '<div class="ev-live"><span>' + esc(a.nom) + '</span>' + evBadge(x.r.ateliers[a.id]) + '</div>').join('') +
+          '<details><summary class="petit">Lignes du livret (' + Object.keys(x.r.livret).length + ')</summary>' + Object.keys(x.r.livret).map(iid => { const p = prev && prev.r.livret[iid], dl = p ? EV_RANG[x.r.livret[iid]] - EV_RANG[p] : 0;
+            return '<div class="ev-live"><span>' + esc(evLibLigne(iid)) + (dl > 0 ? ' <b class="ev-up">▲</b>' : dl < 0 ? ' <b class="ev-down">▼</b>' : '') + '</span>' + evBadge(x.r.livret[iid]) + '</div>'; }).join('') + '</details></div>'; }).join('') : '<div class="vide">Pas encore de séance validée pour ce JSP.</div>');
+  }
+
+  /* Impression (copies du QCM, corrigé, plan) */
+  function evImprimer(s, quoi) {
+    const d = s.d, q = d.qcm || {}, titre = esc(s.titre) + ' · ' + esc(dateLongue(s.date));
+    let h = '';
+    if (quoi === 'plan') h = '<div class="imp-page"><h1>Plan de rotation</h1><p>' + titre + '</p>' + evTablePlan(s, true) + '</div>';
+    else if (quoi === 'corrige') h = Object.keys(q.versions || {}).map(v => '<div class="imp-page"><h1>Corrigé du QCM ' + v + '</h1><p>' + titre + '</p><ol>' + q.versions[v].map(evBanqueQ).filter(Boolean).map(x => '<li><b>' + esc(x.q) + '</b> <i>(' + String(x.pts).replace('.', ',') + ' pt)</i><br>Réponse : ' + esc(evCorrige(x)) + (x.expl ? '<br><small>' + esc(x.expl) + '</small>' : '') + '</li>').join('') + '</ol></div>').join('');
+    else {
+      const parV = {}; (d.binomes || []).forEach(b => b.forEach(j => { const v = evNivJ(j); if (q.versions && q.versions[v]) (parV[v] = parV[v] || []).push(j); }));
+      if (!Object.keys(parV).length) evPresents(s).jids.forEach(j => { const v = evNivJ(j); if (q.versions && q.versions[v]) (parV[v] = parV[v] || []).push(j); });
+      Object.keys(parV).sort().forEach(v => parV[v].forEach(j => {
+        const jsp = evJsp(j);
+        h += '<div class="imp-page"><div class="imp-t"><div><h1>QCM ' + v + '</h1><p>' + titre + ' · ' + (q.duree || 15) + ' minutes</p></div><div class="imp-nom">' + esc(jsp ? (jsp.prenom + ' ' + jsp.nom) : j) + '<br><small>' + v + '</small></div></div>' +
+          '<ol>' + q.versions[v].map(evBanqueQ).filter(Boolean).map(x => '<li><b>' + esc(x.q) + '</b> <i>(' + String(x.pts).replace('.', ',') + ' pt' + (x.type === 'plusieurs' ? ' · plusieurs réponses possibles' : '') + ')</i>' +
+            (x.type === 'courte' ? '<div class="imp-l"></div><div class="imp-l"></div>' : '<div class="imp-r">' + x.rep.map((r, i) => r ? '<span>☐ ' + 'ABCD'.charAt(i) + '. ' + esc(r) + '</span>' : '').join('') + '</div>') + '</li>').join('') + '</ol></div>';
+      }));
+      if (!h) { toast('Aucune copie à imprimer : choisis les questions et fais les binômes (ou saisis les présences).', true); return; }
+    }
+    let z = document.getElementById('impression'); if (!z) { z = document.createElement('div'); z.id = 'impression'; document.body.appendChild(z); }
+    z.innerHTML = h; document.documentElement.classList.add('impr');
+    const fin = () => { document.documentElement.classList.remove('impr'); z.innerHTML = ''; window.removeEventListener('afterprint', fin); };
+    window.addEventListener('afterprint', fin);
+    setTimeout(() => { try { window.print(); } catch (e) { toast('Impression impossible sur cet appareil.', true); } setTimeout(fin, 60000); }, 150);
+  }
+
+  /* ----- Actions ----- */
+  function evChamp(el) {
+    const E = S.evEdit; if (!E) return;
+    const k = el.dataset.evf, i = Number(el.dataset.i), d = E.d;
+    const v = el.type === 'checkbox' ? el.checked : el.value;
+    if (k === 'titre' || k === 'date') E[k] = v;
+    else if (k === 'photo') d.photo = v;
+    else if (k === 'debut') d.debut = v;
+    else if (k === 'tour' || k === 'changement') d[k] = Number(v) || 0;
+    else if (k === 'qcm.actif') { d.qcm.actif = v; evEditModif(); rendre(); return; }
+    else if (k === 'qcm.duree') d.qcm.duree = Number(v) || 15;
+    else if (k === 'at.nom' || k === 'at.lieu') { if (d.ateliers[i]) d.ateliers[i][k.slice(3)] = v; }
+    evEditModif();
+  }
+  function agirChangeEval(act, el) {
+    const E = S.evEdit;
+    switch (act) {
+      case 'evfsel': {
+        if (!E) return true; const k = el.getAttribute('data-k'), i = Number(el.getAttribute('data-i'));
+        if (k === 'pilote') E.d.pilote = el.value; else if (k === 'qcm.correcteur') E.d.qcm.correcteur = el.value; else if (k === 'at.ev' && E.d.ateliers[i]) E.d.ateliers[i].ev = el.value;
+        evEditModif(); rendre(); return true;
+      }
+      case 'evatmodele': {
+        const m = (EVD().modeles || []).find(x => x.id === el.value); if (!m || !E) return true;
+        E.d.ateliers.push({ nom: m.atelier.nom || m.nom, lieu: m.atelier.lieu || '', ev: '', lignes: evClone(m.atelier.lignes || []), libres: evClone(m.atelier.libres || []) });
+        evEditModif(); rendre(); return true;
+      }
+      case 'evqtype': { const f = evLireQform(); if (f) { if (f.type === 'vraifaux') f.bonnes = f.bonnes.slice(0, 1); const z = document.getElementById('evQrep'); if (z) z.innerHTML = evRepHtml(f); } return true; }
+    }
+    return false;
+  }
+  /** Saisies au clavier de l'espace (renvoie true si traitée). */
+  function majChampEval(ev) {
+    const el = ev.target, d = el.dataset || {};
+    if (d.evf !== undefined) { evChamp(el); if (ev.type === 'change' && el.type !== 'checkbox' && (d.evf === 'tour' || d.evf === 'changement' || d.evf === 'debut' || d.evf === 'date')) rendre(); return true; }
+    if (d.evniv && ev.type === 'change') { const E = S.evEdit; if (E) { const n = d.evniv; E.niveaux = el.checked ? NIVX.filter(x => x === n || E.niveaux.indexOf(x) >= 0) : E.niveaux.filter(x => x !== n); evEditModif(); rendre(); } return true; }
+    if (d.evqv && ev.type === 'change') { const E = S.evEdit; if (E) { const l = E.d.qcm.versions[d.evqv] = E.d.qcm.versions[d.evqv] || []; const i = l.indexOf(el.value); if (el.checked && i < 0) l.push(el.value); if (!el.checked && i >= 0) l.splice(i, 1); evEditModif(); } return true; }
+    if (d.evq) { if (ev.type !== 'input') return true; evQ = el.value; const r = document.getElementById('evBanqueRes'); if (r) { const t = document.createElement('div'); t.innerHTML = evVueBanque(); r.innerHTML = t.querySelector('#evBanqueRes').innerHTML; } return true; }
+    if (d.evlq) { if (ev.type !== 'input') return true; evSel.lq = el.value; const pos = el.selectionStart; evPanneauLignes(Number(d.i)); const n = document.querySelector('[data-evlq]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { } } return true; }
+    if (d.evobs !== undefined) { const s = evSeance(S.evOuvre && S.evOuvre.id); if (s && S.evOuvre.at) { clearTimeout(evSel.obsT); const v = el.value; evSel.obsT = setTimeout(() => evNoter(s, 'ATELIER', S.evOuvre.at, d.evobs, '_obs', v.trim()), 600); } return true; }
+    if (d.evrem !== undefined) { const s = evSeance(S.evOuvre && S.evOuvre.id); if (s && S.evOuvre.v) { clearTimeout(evSel.remT); const v = el.value; evSel.remT = setTimeout(() => evNoter(s, 'QCM', S.evOuvre.v, d.evrem, '_rem', v.trim()), 600); } return true; }
+    return false;
+  }
+  function agirEval(act, el) {
+    if (!/^ev/.test(act) && !(act === 'actualiser' && S.espaceEnc === 'evaluation')) return false;
+    if (act === 'actualiser') { evSyncT = 0; evCharger(); return false; } // la synchro habituelle continue
+    const id = el.getAttribute('data-id'), i = Number(el.getAttribute('data-i')), k = Number(el.getAttribute('data-k')), v = el.getAttribute('data-v');
+    const o = S.evOuvre, s = o ? evSeance(o.id) : null, E = S.evEdit;
+    const rendreHaut = () => { sauver(); rendre(); window.scrollTo(0, 0); };
+    switch (act) {
+      case 'evvue': S.evVue = v; S.evOuvre = null; rendreHaut(); return true;
+      case 'evfermer': viderAuto(); S.evOuvre = null; rendreHaut(); return true;
+      case 'evouvrir': {
+        const m = el.getAttribute('data-m'), sx = evSeance(id);
+        if (m === 'prep' || m === 'binomes') { if (!E || E.id !== id || !E.modif) { S.evEdit = null; evEdit(sx); } }
+        S.evOuvre = { m: m, id: id, at: el.getAttribute('data-at') || (o && o.id === id ? o.at : undefined) };
+        if (m === 'pilote' || m === 'atelier') evPollT = 0;
+        rendreHaut(); return true;
+      }
+      case 'evnouvelle': evNouvelle(); return true;
+      case 'evvisi': {
+        const D = EVD(), nouv = !D.ouvert;
+        if (nouv && !confirm('Ouvrir l\'espace Évaluation à tous ? Les encadrants verront le bouton « Évaluation » et les JSP la photographie des séances validées.')) return true;
+        D.ouvert = nouv; if (S.dataE) S.dataE.evalOuvert = nouv;
+        ajouterOp('eval.visibilite', { ouvert: nouv }, nouv ? 'Ouvrir l\'espace Évaluation' : 'Masquer l\'espace Évaluation', 'eval'); return true;
+      }
+      case 'evenreg': evEnregistrer(); return true;
+      case 'evsuppr': if (confirm('Supprimer cette séance et toutes ses notes ?')) { ajouterOp('eval.seance', { seance: { id: id }, supprimer: true }, 'Suppression d\'une séance d\'évaluation', 'eval'); S.evOuvre = null; S.evEdit = null; rendreHaut(); } return true;
+      case 'evprevenir': if (E && E.modif) { toast('Enregistre d\'abord la séance.', true); return true; } ajouterOp('eval.prevenir', { id: id }, 'Prévenir les évaluateurs', 'eval'); return true;
+      case 'evatajout': if (E) { E.d.ateliers.push({ nom: '', lieu: '', ev: '', lignes: [], libres: [] }); evEditModif(); rendre(); } return true;
+      case 'evatsuppr': if (E && confirm('Retirer cet atelier ?')) { E.d.ateliers.splice(i, 1); evEditModif(); rendre(); } return true;
+      case 'evatlignes': evSel.lq = ''; evPanneauLignes(i); return true;
+      case 'evlajout': if (E && E.d.ateliers[i]) { E.d.ateliers[i].lignes.push({ iid: v, secu: false }); evEditModif(); evPanneauLignes(i); } return true;
+      case 'evlsuppr': if (E && E.d.ateliers[i]) { E.d.ateliers[i].lignes.splice(k, 1); evEditModif(); evPanneauLignes(i); } return true;
+      case 'evlsecu': if (E && E.d.ateliers[i]) { const l = E.d.ateliers[i].lignes[k]; l.secu = !l.secu; evEditModif(); evPanneauLignes(i); } return true;
+      case 'evcajout': { const t = (document.getElementById('evLibre') || {}).value || ''; if (E && E.d.ateliers[i] && t.trim()) { E.d.ateliers[i].libres = E.d.ateliers[i].libres || []; E.d.ateliers[i].libres.push({ lib: t.trim() }); evEditModif(); evPanneauLignes(i); } return true; }
+      case 'evcsuppr': if (E && E.d.ateliers[i]) { E.d.ateliers[i].libres.splice(k, 1); evEditModif(); evPanneauLignes(i); } return true;
+      case 'evatmodsave': { const a = E && E.d.ateliers[i]; if (!a || !String(a.nom || '').trim()) { toast('Donne d\'abord un nom à l\'atelier.', true); return true; } ajouterOp('eval.modele', { nom: a.nom, atelier: a }, 'Modèle d\'atelier « ' + a.nom + ' »', 'eval'); return true; }
+      case 'evfermerlignes': case 'evfermerversion': fermerPanneau(); rendre(); return true;
+      case 'evqchoisir': evPanneauVersion(v); return true;
+      case 'evtirer': {
+        if (!E || !s) return true; const pr = evPresents(s);
+        if (E.d.binomes.length && !confirm('Refaire tous les binômes ?')) return true;
+        E.d.binomes = evTirer(pr.jids, v === '1'); evSel.swap = null; evEditModif(); rendre(); return true;
+      }
+      case 'evswap': {
+        if (!E) return true; const sw = evSel.swap;
+        if (!sw) { evSel.swap = [i, k]; rendre(); return true; }
+        if (sw[0] !== i || sw[1] !== k) { const b = E.d.binomes, t = b[sw[0]][sw[1]]; b[sw[0]][sw[1]] = b[i][k]; b[i][k] = t; evEditModif(); }
+        evSel.swap = null; rendre(); return true;
+      }
+      case 'evbinretire': if (E) { E.d.binomes[i].splice(k, 1); E.d.binomes = E.d.binomes.filter(b => b.length); evSel.swap = null; evEditModif(); rendre(); } return true;
+      case 'evbinajout': if (E) { const b = E.d.binomes, der = b[b.length - 1]; if (der && der.length < 3) der.push(v); else b.push([v]); evEditModif(); rendre(); } return true;
+      case 'evplanb': evSel.planB = v === '' ? undefined : Number(v); rendre(); return true;
+      case 'evimprimer': { const sx = evSeance((o && o.id) || id); if (!sx) return true; if (E && E.id === sx.id && E.modif) { toast('Enregistre d\'abord la séance.', true); return true; } evImprimer(sx, v); return true; }
+      case 'evchrono': {
+        if (!navigator.onLine) { toast('Pas de réseau : le chrono commun a besoin du réseau.', true); return true; }
+        if (v === 'suivant' && s && evChronoEtat(s.d.chrono).tour >= evNbTours(s.d) && !confirm('Terminer la séance ?')) return true;
+        el.disabled = true;
+        appel('eval.chrono', { id: id, cmd: v }, 'eval', 20000).then(r => {
+          if (!r.ok) { toast(r.erreur, true); return rendre(); }
+          S.evOffset = r.serveur - Date.now(); const sx = evSeance(id); if (sx) { sx.d.chrono = r.chrono; sx.statut = r.statut; }
+          sauver(); rendre();
+        }, e => { toast(e.message, true); rendre(); });
+        return true;
+      }
+      case 'evatchoix': if (o) { o.at = v; evSel.bin = null; rendreHaut(); } return true;
+      case 'evbin': if (evSel.bin) { evSel.bin.b = Number(v); rendreHaut(); } return true;
+      case 'evnote': {
+        if (!s || !o.at) return true;
+        const jid = el.getAttribute('data-jid'), elm = el.getAttribute('data-el'), cur = (evNotesDe(s)['ATELIER|' + o.at + '|' + jid + '|' + elm] || {}).val;
+        evNoter(s, 'ATELIER', o.at, jid, elm, cur === v ? '' : v); const y = window.scrollY; rendre(); window.scrollTo(0, y); return true;
+      }
+      case 'evtag': {
+        if (!s || !o.at) return true; const jid = el.getAttribute('data-jid'), key = 'ATELIER|' + o.at + '|' + jid + '|_tags';
+        let t = []; try { t = JSON.parse((evNotesDe(s)[key] || {}).val || '[]'); } catch (e) { }
+        const p = t.indexOf(v); if (p >= 0) t.splice(p, 1); else t.push(v);
+        evNoter(s, 'ATELIER', o.at, jid, '_tags', t.length ? JSON.stringify(t) : ''); el.classList.toggle('actif'); return true;
+      }
+      case 'evqver': if (o) { o.v = v; o.jid = null; rendreHaut(); } return true;
+      case 'evqmode': evSel.qmode = v; rendre(); return true;
+      case 'evqjsp': if (o) { o.jid = v; rendreHaut(); } return true;
+      case 'evqq': if (o) { o.q = v; rendre(); } return true;
+      case 'evqnote': {
+        if (!s || !o.v) return true; const jid = el.getAttribute('data-jid'), q = el.getAttribute('data-q'), cur = (evNotesDe(s)['QCM|' + o.v + '|' + jid + '|' + q] || {}).val;
+        evNoter(s, 'QCM', o.v, jid, q, cur === v ? '' : v); const y = window.scrollY; rendre(); window.scrollTo(0, y); return true;
+      }
+      case 'evsyndet': if (s) evPanneauDetail(s, el.getAttribute('data-jid')); return true;
+      case 'evfinal': { if (!s) return true; const jid = el.getAttribute('data-jid'); evNoter(s, 'FINAL', '', jid, el.getAttribute('data-el'), v); evPanneauDetail(s, jid); rendre(); return true; }
+      case 'evvalider': {
+        if (!confirm('Valider la séance ? Les résultats vont au livret, les NA créent leurs APC.')) return true;
+        viderAuto(); const ph = document.getElementById('evPhoto');
+        ajouterOp('eval.valider', { id: id, photo: ph ? ph.checked : true }, 'Validation de la séance d\'évaluation', 'eval'); return true;
+      }
+      case 'evrouvrir': if (confirm('Rouvrir la séance ? Une nouvelle validation remplacera ses résultats au livret.')) ajouterOp('eval.rouvrir', { id: id }, 'Rouvrir une séance d\'évaluation', 'eval'); return true;
+      case 'evnivf': evNivF = v; rendre(); return true;
+      case 'evqnouv': evPanneauQuestion(null); return true;
+      case 'evqmodif': evPanneauQuestion(v); return true;
+      case 'evqok': {
+        const f = evLireQform(); if (!f) return true;
+        if (!f.q) { toast('Écris la question.', true); return true; }
+        if (f.type !== 'courte' && !f.bonnes.length) { toast('Coche la bonne réponse.', true); return true; }
+        if (f.type === 'courte' && !f.rep[0]) { toast('Écris la réponse attendue.', true); return true; }
+        if (!f.niv.length) f.niv = ['TOUS'];
+        fermerPanneau(); ajouterOp('eval.banque', { q: f }, f.id ? 'Question ' + f.id + ' modifiée' : 'Nouvelle question d\'évaluation', 'eval'); return true;
+      }
+      case 'evqsuppr': if (confirm('Supprimer cette question ?')) { fermerPanneau(); ajouterOp('eval.banque', { q: { id: v }, supprimer: true }, 'Suppression de la question ' + v, 'eval'); } return true;
+      case 'evfiche': S.evOuvre = { m: 'fiche', jid: el.getAttribute('data-jid') }; rendreHaut(); return true;
+    }
+    return false;
+  }
+  /** Réponses du serveur aux opérations de l'espace. */
+  function appliquerEval(rep, op) {
+    const D = EVD(); if (!D) return;
+    const a = op.action, meta = op.meta || {};
+    if (a === 'eval.visibilite') { D.ouvert = !!rep.ouvert; if (S.dataE) S.dataE.evalOuvert = D.ouvert; }
+    if (a === 'eval.seance') {
+      if (rep.supprime) D.seances = (D.seances || []).filter(x => x.id !== rep.supprime);
+      else if (rep.seance) {
+        const ex = (D.seances || []).find(x => x.id === rep.seance.id);
+        if (ex) Object.assign(ex, rep.seance); else (D.seances = D.seances || []).push(Object.assign({ role: { ateliers: [], correcteur: false, pilote: true }, notes: [] }, rep.seance));
+        if (S.evEdit && ((meta.tmp && S.evEdit.tmp === meta.tmp) || S.evEdit.id === rep.seance.id)) { if (!S.evEdit.modif) S.evEdit = null; else S.evEdit.id = rep.seance.id; }
+        if (S.evOuvre && !S.evOuvre.id && meta.tmp) S.evOuvre.id = rep.seance.id;
+      }
+    }
+    if (rep.banque) D.banque = rep.banque;
+    if (rep.modeles) D.modeles = rep.modeles;
+    if (a === 'eval.valider' || a === 'eval.rouvrir') { evSyncT = 0; setTimeout(() => evCharger(true), 300); }
+  }
 
   /* ---------- Démarrage et synchro automatique ---------- */
   window.addEventListener('online', () => { horsLigne = false; traiterFile(); if (!S.outbox.length) synchroniser(); });
