@@ -775,6 +775,7 @@ details summary { cursor: pointer; padding: 6px 0; }
 /* ---------- v1.21 : réunions et feuille d'émargement ---------- */
 .rx-prop { border-top: 1px solid var(--bord); padding: 10px 0; } .rx-prop .petit { display: block; } .rx-prop .btns { margin-top: 8px; }
 .em .em-haut { background: #991B1B; }
+.rx-pt { border-top: 1px solid var(--bord); padding: 12px 0 6px; } h3 + .rx-pt { border-top: 0; padding-top: 4px; } .rx-pt-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; } .rx-pt-h b { overflow-wrap: anywhere; } .rx-pt p { margin: 6px 0; } .rx-pt .btn[disabled] { opacity: .35; }
 .rx-rub textarea { min-height: 110px; }
 @media (min-width: 900px) { .rx-rub { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 0 24px; } .rx-rub h3 { grid-column: 1 / -1; } .rx-rub textarea { min-height: 190px; } .rx-rub .champ { margin-top: 0 !important; } }
 .em { min-height: 100vh; display: flex; flex-direction: column; } .em-haut { background: var(--rouge); color: #fff; padding: calc(14px + var(--haut)) 20px 14px; display: flex; align-items: center; gap: 16px; position: sticky; top: 0; z-index: 10; } .em-haut > div { flex: 1; } .em-haut h1 { margin: 0; font-size: 21px; } .em-haut button { width: 52px; height: 52px; border-radius: 12px; border: 1px solid rgba(255,255,255,.45); background: none; font-size: 22px; }

@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.21.1 (espace Asso · espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.22.0 (espace Asso · espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -1780,7 +1780,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { asso: '1.3.0', planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
+  const VERSIONS_API = { asso: '1.4.0', planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement', asso: 'Association' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -5419,7 +5419,7 @@
     const D = AD(), y = window.scrollY, seul = S.mode === 'asso', compta = !aSecr();
     const vues = ['accueil', 'membres'].concat(compta ? ['comptes'] : [], ['reunions', 'dossier'], seul ? ['moi'] : []);
     if (vues.indexOf(S.asoVue) < 0) S.asoVue = 'accueil';
-    if (!compta && S.asoOuvre && S.asoOuvre.m !== 'feuille') S.asoOuvre = null;
+    if (!compta && S.asoOuvre && ['feuille', 'odj'].indexOf(S.asoOuvre.m) < 0) S.asoOuvre = null;
     const o = S.asoOuvre, L = { accueil: ['🏠', 'Accueil'], membres: ['👥', 'Membres'], comptes: ['💶', 'Comptes'], reunions: ['🗓️', 'Réunions'], dossier: ['📁', 'Dossier'], moi: ['👤', 'Profil'] };
     const att = aAttente();
     const contenu = o && o.m === 'jsp' ? asoVueJsp(o.id) : o && o.m === 'bilan' ? asoVueBilan() : S.asoVue === 'membres' ? asoVueMembres() : S.asoVue === 'reunions' ? asoVueReunions() : S.asoVue === 'comptes' ? asoVueComptes() : S.asoVue === 'dossier' ? asoVueDossier() : S.asoVue === 'moi' ? asoVueMoi() : asoVueAccueil();
@@ -5773,8 +5773,25 @@
 
   /* ---------- Réunions de l'association (onglet de l'espace Asso) ---------- */
   function asoVueReunions() {
-    const o = S.asoOuvre, L = AD().reunions || []; if (o && o.m === 'feuille') { const x = L.find(k => k.id === o.id); if (x) return reuVueFeuille(x); S.asoOuvre = null; }
-    return emBandeau() + '<div class="bloc"><h3>Assemblées et comités</h3>' + (L.map(x => aLigne(esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Comité')), reuLong(x.date) + ' à ' + esc(x.heure), reuBadgeF(x), 'rxvoir', ' data-m="feuille" data-id="' + x.id + '"')).join('') || '<p class="petit">Aucune réunion.</p>') + (aPres() ? '<div class="btns"><button class="btn contour" data-act="rxcreer" data-t="ag">Nouvelle réunion</button></div>' : '') + '</div><p class="petit">Convocations, votes et procès-verbaux arriveront avec les statuts.</p>';
+    const o = S.asoOuvre, L = AD().reunions || []; if (o && (o.m === 'feuille' || o.m === 'odj')) { const x = L.find(k => k.id === o.id); if (x) return o.m === 'odj' ? reuVueOdj(x) : reuVueFeuille(x); S.asoOuvre = null; }
+    return emBandeau() + '<div class="bloc"><h3>Assemblées et comités</h3>' + (L.map(x => aLigne(esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Comité')), reuLong(x.date) + ' à ' + esc(x.heure) + ' · ' + reuNbPts(x), reuBadgeF(x), 'rxvoir', ' data-m="odj" data-id="' + x.id + '"')).join('') || '<p class="petit">Aucune réunion.</p>') + (aPres() ? '<div class="btns"><button class="btn contour" data-act="rxcreer" data-t="ag">Nouvelle réunion</button></div>' : '') + '</div><p class="petit">Convocations, votes et procès-verbaux arriveront avec les statuts.</p>';
+  }
+  const reuNbPts = x => { const n = (x.points || []).length; return n ? n + ' point' + (n > 1 ? 's' : '') + ' à l\'ordre du jour' : 'ordre du jour à préparer'; };
+  const reuOdjFige = x => x.feuille === 'Close' || x.feuille === 'Attente secrétaire';
+  function reuVueOdj(x) {
+    const P = x.points || [], ed = !aTres() && !reuOdjFige(x), pres = aPres();
+    return '<button class="btn lien" data-act="asoretour">‹ Réunions</button><div class="bloc"><div class="bloc-tete"><h3>' + esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Comité')) + '</h3>' + reuBadgeF(x) + '</div><div>' + reuLong(x.date) + '</div><div class="petit">' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + '</div>' +
+      '<div class="btns"><button class="btn contour" data-act="rxvoir" data-m="feuille" data-id="' + x.id + '">Feuille d\'émargement</button></div>' + (pres && !reuOdjFige(x) ? '<div class="btns-l"><button class="btn lien" data-act="rxmodif" data-id="' + x.id + '">Modifier la réunion</button>' + ((x.signes || []).length ? '' : '<button class="btn lien" data-act="rxannul" data-id="' + x.id + '">Annuler la réunion</button>') + '</div>' : '') + '</div>' +
+      '<div class="bloc"><h3>Ordre du jour</h3>' + (P.map((p, i) => '<div class="rx-pt"><div class="rx-pt-h"><b>' + (i + 1) + '. ' + esc(p.titre) + '</b>' + (p.vote ? aBadge('attente', 'Vote') : '') + '</div>' + (p.qui ? '<div class="petit">Présenté par : ' + esc(p.qui) + '</div>' : '') + (p.detail ? '<p>' + esc(p.detail).replace(/\n/g, '<br>') + '</p>' : '') +
+        (ed ? '<div class="btns-l"><button class="btn lien" data-act="rxagpt" data-id="' + x.id + '" data-p="' + p.id + '">Modifier</button><button class="btn lien" aria-label="Monter le point ' + (i + 1) + '" data-act="rxagmv" data-s="-1" data-id="' + x.id + '" data-p="' + p.id + '"' + (i ? '' : ' disabled') + '>↑ Monter</button><button class="btn lien" aria-label="Descendre le point ' + (i + 1) + '" data-act="rxagmv" data-s="1" data-id="' + x.id + '" data-p="' + p.id + '"' + (i < P.length - 1 ? '' : ' disabled') + '>↓ Descendre</button></div>' : '') + '</div>').join('') || '<p class="petit">Aucun point pour le moment.</p>') +
+      (ed ? '<div class="btns">' + (P.length ? '' : '<button class="btn principal" data-act="rxagmod" data-id="' + x.id + '">Partir d\'un ordre du jour type</button>') + '<button class="btn ' + (P.length ? 'principal' : 'contour') + '" data-act="rxagpt" data-id="' + x.id + '">Ajouter un point</button></div>' : '') + '</div>' +
+      (P.length ? '<div class="bloc"><h3>Documents</h3><div class="btns"><button class="btn contour" data-act="rxagpdf" data-id="' + x.id + '">PDF pour les membres</button><button class="btn contour" data-act="rxagpdf" data-d="1" data-id="' + x.id + '">PDF avec les détails</button></div><p class="petit">Le PDF pour les membres montre les titres, qui présente et les votes, sans les détails.</p></div>' : '') +
+      (x.type === 'ag' && ed ? '<p class="petit">Un sujet absent de l\'ordre du jour envoyé avec la convocation ne peut pas être voté valablement. Écris-les tous avant l\'envoi.</p>' : '');
+  }
+  function rxPanPoint(x, p) {
+    p = p || { titre: '', detail: '', qui: '', vote: false };
+    asoPan(p.id ? 'Modifier le point' : 'Ajouter un point', aChamp('Titre', '<input name="titre" maxlength="150" value="' + esc(p.titre) + '" placeholder="Ce que les membres liront">') + aChamp('Détail', '<textarea name="detail" maxlength="4000" style="min-height:200px" placeholder="Ce que tu veux dire, chiffres, proposition à voter…">' + esc(p.detail) + '</textarea>') + aChamp('Présenté par (facultatif)', '<input name="qui" maxlength="60" value="' + esc(p.qui) + '">') +
+      '<div class="champ large cases"><label><input type="checkbox" name="vote"' + (p.vote ? ' checked' : '') + '> Soumis au vote</label></div>' + aErr + aBoutons('rxagptok', 'Enregistrer', ' data-id="' + x.id + '" data-p="' + (p.id || '') + '"') + (p.id ? '<div class="champ large"><button type="button" class="btn lien" data-act="rxagsup" data-id="' + x.id + '" data-p="' + p.id + '">Supprimer ce point</button></div>' : ''));
   }
   const reuBadgeF = x => x.feuille === 'Close' ? aBadge('valide', 'Signée') : x.feuille === 'Attente secrétaire' ? aBadge('revoir', 'À signer') : x.feuille === 'Ouverte' ? aBadge('attente', 'Ouverte') : '';
 
@@ -5782,11 +5799,11 @@
   function reuVueFeuille(x) {
     const s = x.signes || [], resp = reuResp(), n = c => s.filter(k => k.cat === c).length, att = x.feuille === 'Attente secrétaire', clos = x.feuille === 'Close', enc = x.type === 'enc';
     const L = { enc: enc ? 'Encadrants' : x.type === 'ag' ? 'Membres votants' : 'Comité', jsp: 'JSP', inv: 'Invités' };
-    return (enc ? '<button class="btn lien" data-act="rxvoir" data-m="' + (x.statut === 'Terminée' ? 'seance' : 'prep') + '" data-id="' + x.id + '">‹ La réunion</button>' : '<button class="btn lien" data-act="asoretour">‹ Réunions</button>') +
+    return (enc ? '<button class="btn lien" data-act="rxvoir" data-m="' + (x.statut === 'Terminée' ? 'seance' : 'prep') + '" data-id="' + x.id + '">‹ La réunion</button>' : '<button class="btn lien" data-act="rxvoir" data-m="odj" data-id="' + x.id + '">‹ La réunion</button>') +
       '<div class="bloc"><div class="bloc-tete"><h3>Feuille d\'émargement</h3>' + reuBadgeF(x) + '</div><div>' + esc(x.nom) + '</div><div class="petit">' + (enc ? 'Encadrants uniquement' : x.type === 'ag' ? 'Encadrants, comité, JSP et invités' : 'Comité et invités') + '</div>' +
       (clos ? '<p>Signée par ' + (enc ? 'le responsable de la section' : 'le président') + ' et ' + esc(x.second) + '. Elle ne se modifie plus.</p><div class="btns"><button class="btn principal" data-act="rxpdf" data-q="feuille" data-id="' + x.id + '">Ouvrir le PDF</button></div>' :
         att ? '<p>' + (AD() && aSecr() ? 'Il manque ta signature.' : 'Il manque la signature de ' + esc(x.second) + '.') + '</p>' + (AD() && aSecr() ? '<div class="btns"><button class="btn principal" data-act="rxsigner2" data-id="' + x.id + '">Signer la feuille</button></div>' : '') :
-          resp ? '<p class="petit">La tablette se verrouille sur la feuille et ton compte y est fermé. Pour en sortir : le cadenas, puis ton code.</p><div class="btns"><button class="btn principal" data-act="rxverrou" data-id="' + x.id + '">Verrouiller et présenter</button>' + (s.length ? '<button class="btn contour" data-act="rxclore" data-id="' + x.id + '">Clore et signer</button>' : '') + '</div>' + (!enc ? '<div class="btns-l"><button class="btn lien" data-act="rxmodif" data-id="' + x.id + '">Modifier la réunion</button>' + (s.length ? '' : '<button class="btn lien" data-act="rxannul" data-id="' + x.id + '">Annuler la réunion</button>') + '</div>' : '') : '<p class="petit">La feuille n\'est pas encore close.</p>') + '</div>' +
+          resp ? '<p class="petit">La tablette se verrouille sur la feuille et ton compte y est fermé. Pour en sortir : le cadenas, puis ton code.</p><div class="btns"><button class="btn principal" data-act="rxverrou" data-id="' + x.id + '">Verrouiller et présenter</button>' + (s.length ? '<button class="btn contour" data-act="rxclore" data-id="' + x.id + '">Clore et signer</button>' : '') + '</div>' + '' : '<p class="petit">La feuille n\'est pas encore close.</p>') + '</div>' +
       (resp && s.length ? ['enc', 'jsp', 'inv'].filter(n).map(c => '<div class="bloc"><h3>' + L[c] + ' (' + n(c) + ')</h3>' + s.filter(k => k.cat === c).map(k => aLigne(esc(k.nom), esc(k.qual) + ' · signé à ' + k.h, '', x.feuille === 'Ouverte' ? 'rxsig' : '', ' data-id="' + k.id + '" data-v="' + esc(k.nom) + '"')).join('') + '</div>').join('') : '');
   }
 
@@ -5919,7 +5936,14 @@
       case 'rxouvrir': S.espaceEnc = 'reu'; S.reuO = null; haut(); break;
       case 'rxsection': S.espaceEnc = 'section'; vue = S.vue = 'accueil'; haut(); break;
       case 'rxretour': S.reuO = null; haut(); break;
-      case 'rxvoir': { const x = reuTrouver(id); if (!x) break; const m = el.getAttribute('data-m'); fermerPanneau(); if (x.type === 'enc') { S.espaceEnc = 'reu'; S.reuO = { m: m, id: id }; } else { S.asoVue = 'reunions'; S.asoOuvre = { m: 'feuille', id: id }; } haut(); break; }
+      case 'rxvoir': { const x = reuTrouver(id); if (!x) break; const m = el.getAttribute('data-m'); fermerPanneau(); if (x.type === 'enc') { S.espaceEnc = 'reu'; S.reuO = { m: m, id: id }; } else { S.asoVue = 'reunions'; S.asoOuvre = { m: m === 'odj' ? 'odj' : 'feuille', id: id }; } haut(); break; }
+      case 'rxagpt': { const x = reuTrouver(id); rxPanPoint(x, (x.points || []).find(p => p.id === el.getAttribute('data-p'))); break; }
+      case 'rxagptok': { if (!asoV('titre')) return asoErreur('Écris le titre du point.'); op('reu.agpoint', { id: id, pid: el.getAttribute('data-p'), x: { titre: asoV('titre'), detail: asoV('detail'), qui: asoV('qui'), vote: !!asoV('vote') } }, 'Ordre du jour : ' + asoV('titre')); break; }
+      case 'rxagsup': if (confirm('Supprimer ce point de l\'ordre du jour ?')) op('reu.agsuppr', { id: id, pid: el.getAttribute('data-p') }, 'Point supprimé'); break;
+      case 'rxagmod': op('reu.agmodele', { id: id }, 'Ordre du jour type'); break;
+      case 'rxagmv': { const x = reuTrouver(id), P = x.points, i = P.findIndex(p => p.id === el.getAttribute('data-p')), j = i + Number(el.getAttribute('data-s')); if (i < 0 || j < 0 || j >= P.length) break;
+        const k = P[i]; P[i] = P[j]; P[j] = k; op('reu.agordre', { id: id, ids: P.map(p => p.id) }, 'Ordre des points'); rendre(); break; }
+      case 'rxagpdf': asoLire('reu.agpdf', { id: id, detail: el.getAttribute('data-d') === '1' }); break;
       case 'rxpoint': asoPan(RD().moi.resp ? 'Ajouter un point' : 'Proposer un point', aChamp('Rubrique', '<select name="rub"><option value="">— Choisir —</option>' + [1, 2, 3, 4].map(i => '<option value="' + i + '">' + esc(RD().rubriques[i]) + '</option>').join('') + '</select>') + aChamp('Mon point', '<input name="titre" maxlength="120" placeholder="En quelques mots">') + aChamp('Détail (facultatif)', '<textarea name="detail" maxlength="1500"></textarea>') + (RD().moi.resp ? '' : '<div class="champ large cases"><label><input type="checkbox" name="prive"> Visible seulement par Alexis avant la réunion</label></div>') + '<p class="petit champ large" style="margin:0">Ne cite pas un JSP pour un sujet personnel : parles-en directement à Alexis.</p>' + aErr + aBoutons('rxpointok', RD().moi.resp ? 'Ajouter' : 'Envoyer', ' data-id="' + id + '"')); break;
       case 'rxpointok': if (!asoV('rub')) return asoErreur('Choisis une rubrique.'); if (!asoV('titre')) return asoErreur('Écris ton point.'); op('reu.point', { id: id, x: { rub: asoV('rub'), titre: asoV('titre'), detail: asoV('detail'), prive: !!asoV('prive') } }, 'Point : ' + asoV('titre')); break;
       case 'rxpt': { const p = RD().points.find(k => k.id === id); ouvrirPanneau('<h2>' + esc(p.titre) + '</h2><p class="petit">' + esc(p.par) + '</p>' + (p.detail ? '<p>' + esc(p.detail).replace(/\n/g, '<br>') + '</p>' : '') + '<div class="btns">' + (RD().moi.resp && p.etat !== 'Reporté' ? '<button class="btn contour" data-act="rxetat" data-e="Reporté" data-id="' + id + '">Reporter à la suivante</button>' : '') + (RD().moi.resp && p.etat === 'Reporté' ? '<button class="btn contour" data-act="rxetat" data-e="Retenu" data-id="' + id + '">Remettre à l\'ordre du jour</button>' : '') + '<button class="btn danger" data-act="rxptsup" data-id="' + id + '">Retirer</button></div>'); break; }
