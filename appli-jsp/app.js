@@ -1,4 +1,4 @@
-/* Gestion section JSP — v1.21.0 (espace Asso · espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.21.1 (espace Asso · espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
@@ -1780,7 +1780,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { asso: '1.2.0', planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
+  const VERSIONS_API = { asso: '1.3.0', planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement', asso: 'Association' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -5372,8 +5372,10 @@
   const cts = x => Math.round((Number(x) || 0) * 100);
   function eur(x) { const c = cts(x), a = Math.abs(c); return (c < 0 ? '−' : '') + String(Math.floor(a / 100)).replace(/\B(?=(\d{3})+$)/g, '\u202f') + (a % 100 ? ',' + pad(a % 100) : '') + '\u00a0€'; }
   const aDateC = iso => { const d = dObj(iso); return d.getDate() + (d.getDate() === 1 ? 'er' : '') + ' ' + MOIS[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); };
+  // Exercice du 1er septembre au 31 août, désigné par l'année où il se termine.
+  const aExo = iso => Number(iso.slice(0, 4)) + (iso.slice(5, 7) >= '09' ? 1 : 0), aExoNom = y => (y - 1) + '-' + y, aExoFin = y => y + '-08-31', aDeb1 = () => (AD().annee1 - 1) + '-09-01', aDeb1T = () => '1er septembre ' + (AD().annee1 - 1);
   /** Date proposée dans les formulaires : aujourd'hui, sans remonter avant le premier exercice. */
-  const aDateDef = () => { const a = auj(), m = AD().annee1 + '-01-01'; return a < m ? m : a; };
+  const aDateDef = () => { const a = auj(), m = aDeb1(); return a < m ? m : a; };
   const aAttente = () => S.outbox.filter(o => o.module === 'asso');
 
   /** Une personne hors bureau n'est interrogée qu'une fois par jour : l'espace n'existe pas pour elle. */
@@ -5433,13 +5435,13 @@
   function asoAFaire() {
     const D = AD(), l = [], a = auj(), J30 = plusJours(a, 30), x = (t, d, act, extra) => l.push([t, d, act, extra]);
     if (aTres()) {
-      if (!D.departSaisi) x('Saisir le solde de départ', 'À partir du relevé bancaire au 31 décembre ' + (D.annee1 - 1), 'asodepart');
+      if (!D.departSaisi) x('Saisir le solde de départ', 'À partir du relevé bancaire au 31 août ' + (D.annee1 - 1), 'asodepart');
       const dep = aDeposer(); if (dep.length) x('Déposer ' + eur(D.soldes.aDeposer) + ' à la banque', dep.length + ' somme' + (dep.length > 1 ? 's' : '') + ' en attente', 'asodeposer');
       const sj = D.ecritures.filter(e => e.type === 'Dépense' && !e.justif && !e.corrige && !e.corrigeePar); if (sj.length) x('Ajouter ' + sj.length + ' justificatif' + (sj.length > 1 ? 's' : ''), sj.slice(0, 2).map(e => esc(e.lib) + ', ' + eur(e.montant)).join(' · '), 'asovue', ' data-v="comptes"');
     }
     if (!aSecr()) {
       const C = aCotis(D.saison); if (C.suivre.length && D.departSaisi) x(C.suivre.length + ' cotisation' + (C.suivre.length > 1 ? 's' : '') + ' à suivre', 'Saison ' + D.saison, 'asovue', ' data-v="membres"');
-      D.exercices.filter(e => !e.clos && a > e.annee + '-12-31').forEach(e => x('Clôturer l\'exercice ' + e.annee, aTres() ? 'Après le dernier relevé de décembre' : 'À faire par la trésorière', 'asobilan', ' data-a="' + e.annee + '"'));
+      D.exercices.filter(e => !e.clos && a > aExoFin(e.annee)).forEach(e => x('Clôturer l\'exercice ' + aExoNom(e.annee), aTres() ? 'Après le relevé de fin août' : 'À faire par la trésorière', 'asobilan', ' data-a="' + e.annee + '"'));
     }
     (D.reunions || []).filter(k => k.feuille === 'Attente secrétaire').forEach(k => { if (aSecr()) x('Signer une feuille d\'émargement', esc(k.nom), 'rxvoir', ' data-m="feuille" data-id="' + k.id + '"'); });
     if (aPres()) D.acces.filter(z => !z.viaPlanning && !z.code).forEach(z => x('Créer le code de ' + esc(z.nom), 'Sans code, pas d\'accès à l\'espace Asso', 'asovue', ' data-v="dossier"'));
@@ -5452,7 +5454,7 @@
     let h = '<div class="bloc"><h3>À faire</h3>' + (l.length ? l.map(x => aLigne(x[0], x[1], '<span class="aso-f" aria-hidden="true">›</span>', x[2], x[3])).join('') : '<p class="petit">Rien à faire pour le moment.</p>') + '</div>';
     if (!aSecr()) {
       const e = D.exercices[D.exercices.length - 1], C = aCotis(D.saison), p = C.total ? Math.min(100, Math.round(C.recu / C.total * 100)) : 0, n = k => C.l.filter(j => j.etat === k && (j.actif || k === 'ok')).length;
-      h += '<button class="bloc aso-bloc" data-act="asovue" data-v="comptes"><span class="bloc-tete"><b>Compte de l\'association</b><span class="petit">exercice ' + e.annee + '</span></span><span class="aso-gros">' + eur(D.soldes.banque) + '</span>' +
+      h += '<button class="bloc aso-bloc" data-act="asovue" data-v="comptes"><span class="bloc-tete"><b>Compte de l\'association</b><span class="petit">exercice ' + aExoNom(e.annee) + '</span></span><span class="aso-gros">' + eur(D.soldes.banque) + '</span>' +
         '<span class="aso-2"><span class="aso-plus">Recettes ' + eur(e.totRec) + '</span><span class="aso-moins">Dépenses ' + eur(e.totDep) + '</span></span>' + (D.soldes.aDeposer ? '<span class="petit">Plus ' + eur(D.soldes.aDeposer) + ' à déposer</span>' : '') + '</button>' +
         '<button class="bloc aso-bloc" data-act="asovue" data-v="membres"><span class="bloc-tete"><b>Cotisations ' + D.saison + '</b><span class="petit">' + eur(C.recu) + ' sur ' + eur(C.total) + '</span></span><span class="aso-jauge"><span style="width:' + p + '%"></span></span><span class="petit">' + n('ok') + ' JSP à jour, ' + n('part') + ' en plusieurs fois, ' + n('rien') + ' en attente</span></button>';
     }
@@ -5468,7 +5470,7 @@
     const s = aSaisonVue(), C = aCotis(s), l = asoFiltre === 'suivre' ? C.suivre : C.l, p = C.total ? Math.min(100, Math.round(C.recu / C.total * 100)) : 0, sais = Object.keys(D.saisons).sort().reverse();
     return (sais.length > 1 ? '<div class="champ" style="margin-bottom:10px"><label for="asoS">Saison</label><select id="asoS" data-act-change="asosaison">' + options(sais, s) + '</select></div>' : '') +
       '<div class="bloc"><div class="bloc-tete"><h3>Cotisations ' + s + '</h3><span class="petit">' + eur(C.du) + ' par JSP</span></div><div class="aso-gros">' + eur(C.recu) + '</div><span class="aso-jauge"><span style="width:' + p + '%"></span></span><div class="petit">' + (C.suivre.length ? 'Reste ' + eur(C.suivre.reduce((t, j) => t + cts(j.du) - cts(j.regle), 0) / 100) : 'Tout est réglé') + ' · total attendu ' + eur(C.total) + '</div>' +
-      (aTres() ? '<div class="btns-l"><button class="btn lien" data-act="asomontant" data-s="' + s + '">Modifier le montant</button>' + (Number(s.slice(0, 4)) < D.annee1 ? '<button class="btn lien" data-act="asoreprise" data-s="' + s + '">Déjà réglé avant ' + D.annee1 + '</button>' : '') + '</div>' : '') + '</div>' +
+      (aTres() ? '<div class="btns-l"><button class="btn lien" data-act="asomontant" data-s="' + s + '">Modifier le montant</button>' + (Number(s.slice(0, 4)) < D.annee1 ? '<button class="btn lien" data-act="asoreprise" data-s="' + s + '">Déjà réglé avant le ' + aDeb1T() + '</button>' : '') + '</div>' : '') + '</div>' +
       aPuces('asoFiltre', [['tous', 'Tous (' + C.l.length + ')'], ['suivre', 'À suivre (' + C.suivre.length + ')']], asoFiltre) +
       '<div class="bloc">' + (l.length ? l.map(j => aLigne(esc(j.nom), esc(j.niveau) + (j.actif ? '' : ' · a quitté la section') + (j.etat === 'part' ? ' · ' + eur(j.regle) + ' sur ' + eur(j.du) : ''), aBadge(A_ST[j.etat][0], A_ST[j.etat][1]), 'asojsp', ' data-id="' + esc(j.id) + '"')).join('') : '<p class="petit">Toutes les cotisations sont réglées.</p>') +
       (C.suivre.length && aTres() ? '<div class="btns"><button class="btn contour" data-act="asorelance">Préparer un message de relance</button></div>' : '') + '</div>' + fin;
@@ -5478,7 +5480,7 @@
     const reste = (cts(j.du) - cts(j.regle)) / 100, ecr = D.ecritures.filter(e => e.jspId === id && e.saison === s), rep = D.reprises.filter(r => r.jspId === id && r.saison === s && r.montant);
     return '<button class="btn lien" data-act="asoretour">‹ Membres</button><div class="bloc"><div class="bloc-tete"><h3>' + esc(j.nom) + '</h3>' + aBadge(A_ST[j.etat][0], A_ST[j.etat][1]) + '</div><div class="petit">' + esc(j.niveau) + ' · cotisation ' + s + '</div><div class="aso-gros">' + eur(j.regle) + '</div><span class="aso-jauge"><span style="width:' + Math.min(100, j.du ? j.regle / j.du * 100 : 0) + '%"></span></span><div class="petit">' + (reste > 0 ? 'Reste ' + eur(reste) + ' sur ' + eur(j.du) : 'Cotisation soldée') + '</div>' +
       (aTres() ? '<div class="btns">' + (reste > 0 ? '<button class="btn principal" data-act="asopayer" data-id="' + esc(id) + '">Enregistrer un paiement</button>' : '') + (j.regle > 0 ? '<button class="btn contour" data-act="asorecu" data-id="' + esc(id) + '">Reçu PDF</button>' : '') + '</div>' : '') + '</div>' +
-      '<div class="bloc"><h3>Paiements reçus</h3>' + (rep.map(r => aLigne(eur(r.montant), 'Avant le 1er janvier ' + D.annee1)).join('') + ecr.map(asoLigneEcr).join('') || '<p class="petit">Aucun paiement pour cette saison.</p>') + '</div>';
+      '<div class="bloc"><h3>Paiements reçus</h3>' + (rep.map(r => aLigne(eur(r.montant), 'Avant le ' + aDeb1T())).join('') + ecr.map(asoLigneEcr).join('') || '<p class="petit">Aucun paiement pour cette saison.</p>') + '</div>';
   }
 
   /* ---------- Comptes ---------- */
@@ -5488,27 +5490,27 @@
     return aLigne(esc(e.lib || e.cat), d, '<span class="aso-m ' + (m < 0 ? 'aso-moins' : 'aso-plus') + (e.corrigeePar || e.corrige ? ' aso-barre' : '') + '">' + (m > 0 ? '+' : '') + eur(m) + '</span>', 'asoecr', ' data-id="' + e.id + '"');
   }
   function asoAn() { const l = AD().exercices.map(e => e.annee); return l.indexOf(asoAnnee) >= 0 ? asoAnnee : l[l.length - 1]; }
-  const asoChoixAn = () => { const l = AD().exercices.map(e => e.annee); return l.length > 1 ? '<div class="champ" style="margin-bottom:10px"><label for="asoA">Exercice</label><select id="asoA" data-act-change="asoannee">' + options(l.slice().reverse(), asoAn()) + '</select></div>' : ''; };
+  const asoChoixAn = () => { const l = AD().exercices.map(e => e.annee); return l.length > 1 ? '<div class="champ" style="margin-bottom:10px"><label for="asoA">Exercice</label><select id="asoA" data-act-change="asoannee">' + l.slice().reverse().map(y => '<option value="' + y + '"' + (y === asoAn() ? ' selected' : '') + '>' + aExoNom(y) + '</option>').join('') + '</select></div>' : ''; };
   function asoVueComptes() {
     const D = AD(), an = asoAn(), P = D.pointage, tr = aTres();
-    if (!D.departSaisi) return '<div class="bloc"><h3>Solde de départ</h3><p>Les comptes commencent le 1er janvier ' + D.annee1 + '. ' + (tr ? 'Prends le relevé bancaire au 31 décembre ' + (D.annee1 - 1) + '.' : 'Sophie doit d\'abord saisir le solde du relevé bancaire.') + '</p>' + (tr ? '<div class="btns"><button class="btn principal" data-act="asodepart">Saisir le solde de départ</button></div>' : '') + '</div>';
-    const l = D.ecritures.filter(e => e.date.slice(0, 4) === String(an) && (asoEcrF === 'tout' || e.type === asoEcrF)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    if (!D.departSaisi) return '<div class="bloc"><h3>Solde de départ</h3><p>Les comptes commencent le ' + aDeb1T() + '. ' + (tr ? 'Prends le relevé bancaire au 31 août ' + (D.annee1 - 1) + '.' : 'Sophie doit d\'abord saisir le solde du relevé bancaire.') + '</p>' + (tr ? '<div class="btns"><button class="btn principal" data-act="asodepart">Saisir le solde de départ</button></div>' : '') + '</div>';
+    const l = D.ecritures.filter(e => aExo(e.date) === an && (asoEcrF === 'tout' || e.type === asoEcrF)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
     return '<div class="bloc"><div class="petit">Solde en banque, selon les comptes</div><div class="aso-gros">' + eur(D.soldes.banque) + '</div><div class="petit">' + (P ? 'Dernier pointage : relevé du ' + aDateC(P.date) + ', ' + (P.ecart ? '<b class="aso-manque">écart de ' + eur(P.ecart) + '</b>' : 'aucun écart') : 'Jamais comparé à un relevé bancaire') + '</div>' +
       '<div class="btns">' + (tr ? '<button class="btn contour" data-act="asopointer">Pointer un relevé</button>' : '') + '<button class="btn contour" data-act="asobilan" data-a="' + an + '">Bilan et budget</button></div>' +
       (tr && !D.ecritures.some(e => e.type !== 'Report') ? '<button class="btn lien" data-act="asodepart">Modifier le solde de départ</button>' : '') + '</div>' +
       (D.soldes.aDeposer ? '<div class="bloc"><h3>À déposer : ' + eur(D.soldes.aDeposer) + '</h3>' + aDeposer().map(e => '<div class="petit">' + eur(e.montant) + ' · ' + esc(e.mode) + (e.jsp ? ' · ' + esc(e.jsp) : ' · ' + esc(e.lib)) + '</div>').join('') + (tr ? '<div class="btns"><button class="btn principal" data-act="asodeposer">Enregistrer un dépôt</button></div>' : '') + '</div>' : '') +
       asoChoixAn() + aPuces('asoEcrF', [['tout', 'Tout'], ['Recette', 'Recettes'], ['Dépense', 'Dépenses']], asoEcrF) +
-      '<div class="bloc"><h3>Écritures ' + an + '</h3>' + (l.map(asoLigneEcr).join('') || '<p class="petit">Aucune écriture.</p>') + '</div>' +
+      '<div class="bloc"><h3>Écritures ' + aExoNom(an) + '</h3>' + (l.map(asoLigneEcr).join('') || '<p class="petit">Aucune écriture.</p>') + '</div>' +
       (tr ? '<button class="fab" data-act="asoecrire">＋ Écriture</button>' : '');
   }
   function asoVueBilan() {
     const D = AD(), an = asoAn(), E = D.exercices.find(e => e.annee === an), tr = aTres();
     const bud = (y, t, c) => { const b = D.budgets.find(k => k.annee === y && k.type === t && k.cat === c); return b ? b.montant : 0; };
     const tab = (t, o, tot) => { const c = [...new Set(D.categories.filter(k => k.type === t && (k.active || o[k.nom] || bud(an, t, k.nom) || bud(an + 1, t, k.nom))).map(k => k.nom).concat(Object.keys(o)))], som = y => c.reduce((s, k) => s + cts(bud(y, t, k)), 0) / 100, cel = v => v ? eur(v) : '–';
-      return '<div class="bloc"><table class="aso-t"><thead><tr><th scope="col">' + t + 's</th><th scope="col">Budget ' + an + '</th><th scope="col">' + an + '</th><th scope="col">Budget ' + (an + 1) + '</th></tr></thead><tbody>' + c.map(k => '<tr><th scope="row">' + esc(k) + '</th><td>' + cel(bud(an, t, k)) + '</td><td>' + cel(o[k]) + '</td><td>' + cel(bud(an + 1, t, k)) + '</td></tr>').join('') + '</tbody><tfoot><tr><th scope="row">Total</th><td>' + cel(som(an)) + '</td><td>' + eur(tot) + '</td><td>' + cel(som(an + 1)) + '</td></tr></tfoot></table></div>'; };
+      return '<div class="bloc"><table class="aso-t"><thead><tr><th scope="col">' + t + 's</th><th scope="col">Budget ' + aExoNom(an) + '</th><th scope="col">Réel ' + aExoNom(an) + '</th><th scope="col">Budget ' + aExoNom(an + 1) + '</th></tr></thead><tbody>' + c.map(k => '<tr><th scope="row">' + esc(k) + '</th><td>' + cel(bud(an, t, k)) + '</td><td>' + cel(o[k]) + '</td><td>' + cel(bud(an + 1, t, k)) + '</td></tr>').join('') + '</tbody><tfoot><tr><th scope="row">Total</th><td>' + cel(som(an)) + '</td><td>' + eur(tot) + '</td><td>' + cel(som(an + 1)) + '</td></tr></tfoot></table></div>'; };
     return '<button class="btn lien" data-act="asoretour">‹ Comptes</button>' + asoChoixAn() + (E.clos ? '<div class="alerte">🔒 Exercice clôturé le ' + aDateC(E.le) + ' par ' + esc(E.par) + '.</div>' : '') + tab('Recette', E.rec, E.totRec) + tab('Dépense', E.dep, E.totDep) +
-      '<div class="bloc"><h3>Trésorerie</h3>' + aLigne('Au 1er janvier ' + an, '', '<b>' + eur(E.ouverture) + '</b>') + aLigne('Résultat', 'Recettes moins dépenses', '<b>' + eur(E.resultat) + '</b>') + aLigne(E.clos ? 'Au 31 décembre ' + an : 'À ce jour', '', '<b>' + eur(E.cloture) + '</b>') + '</div>' +
-      '<div class="btns"><button class="btn principal" data-act="asorapport" data-a="' + an + '">Rapport financier PDF</button>' + (tr ? '<button class="btn contour" data-act="asotransmettre" data-a="' + an + '">Transmettre au bureau</button><button class="btn contour" data-act="asobudget" data-a="' + an + '">Budget ' + an + '</button><button class="btn contour" data-act="asobudget" data-a="' + (an + 1) + '">Budget ' + (an + 1) + '</button>' + (!E.clos && auj() > an + '-12-31' ? '<button class="btn danger" data-act="asocloturer" data-a="' + an + '">Clôturer ' + an + '</button>' : '') : '') + '</div>' +
+      '<div class="bloc"><h3>Trésorerie</h3>' + aLigne('Au 1er septembre ' + (an - 1), '', '<b>' + eur(E.ouverture) + '</b>') + aLigne('Résultat', 'Recettes moins dépenses', '<b>' + eur(E.resultat) + '</b>') + aLigne(E.clos ? 'Au 31 août ' + an : 'À ce jour', '', '<b>' + eur(E.cloture) + '</b>') + '</div>' +
+      '<div class="btns"><button class="btn principal" data-act="asorapport" data-a="' + an + '">Rapport financier PDF</button>' + (tr ? '<button class="btn contour" data-act="asotransmettre" data-a="' + an + '">Transmettre au bureau</button><button class="btn contour" data-act="asobudget" data-a="' + an + '">Budget ' + aExoNom(an) + '</button><button class="btn contour" data-act="asobudget" data-a="' + (an + 1) + '">Budget ' + aExoNom(an + 1) + '</button>' + (!E.clos && auj() > aExoFin(an) ? '<button class="btn danger" data-act="asocloturer" data-a="' + an + '">Clôturer ' + aExoNom(an) + '</button>' : '') : '') + '</div>' +
       (tr ? '<p class="petit">« Transmettre » met le rapport dans le Dossier : Virginie le voit sans accéder aux comptes.</p>' : '');
   }
 
@@ -5555,7 +5557,7 @@
   function asoPanEcriture() {
     const D = AD(), F = asoForm, dep = F.type === 'Dépense';
     asoPan('Nouvelle écriture', '<div class="champ large">' + aPuces('asoType', [['Dépense', 'Dépense'], ['Recette', 'Recette']], F.type) + '</div>' +
-      aChamp('Montant', aMont('montant', F.montant), false) + aChamp('Date', '<input type="date" name="date" value="' + F.date + '" min="' + D.annee1 + '-01-01">', false) +
+      aChamp('Montant', aMont('montant', F.montant), false) + aChamp('Date', '<input type="date" name="date" value="' + F.date + '" min="' + aDeb1() + '">', false) +
       aChamp('Catégorie', '<select name="cat">' + options(D.categories.filter(c => c.type === F.type && c.active && c.nom !== 'Cotisations').map(c => c.nom), F.cat, '— Choisir —') + '</select>') +
       aChamp('Libellé', '<input name="lib" maxlength="200" value="' + esc(F.lib) + '" placeholder="Fournisseur, objet">') +
       aChamp('Mode de paiement', '<select name="mode">' + options(dep ? D.modesDep : D.modesRec, F.mode, '— Choisir —') + '</select>') +
@@ -5575,11 +5577,11 @@
       case 'asojsp': S.asoOuvre = { m: 'jsp', id: id }; haut(); break;
       case 'asobilan': asoAnnee = an; S.asoVue = 'comptes'; S.asoOuvre = { m: 'bilan' }; haut(); break;
       case 'asofiltre': { const k = el.getAttribute('data-k'); if (k === 'asoType') { asoGarderForm(); asoForm.type = v; asoForm.cat = asoForm.mode = ''; asoPanEcriture(); break; } if (k === 'asoFiltre') asoFiltre = v; else asoEcrF = v; rendre(); break; }
-      case 'asodepart': asoPan('Solde de départ', aChamp('Solde du relevé bancaire au 31/12/' + (D.annee1 - 1), aMont('releve')) + aChamp('Chèques émis, pas encore débités', aMont('non')) + aChamp('Chèques et espèces reçus, pas encore déposés', aMont('dep')) + aErr + aBoutons('asodepartok', 'Enregistrer'), 'Laisse vide ce qui ne te concerne pas. Modifiable tant qu\'aucune écriture n\'est saisie.'); break;
+      case 'asodepart': asoPan('Solde de départ', aChamp('Solde du relevé bancaire au 31/08/' + (D.annee1 - 1), aMont('releve')) + aChamp('Chèques émis, pas encore débités', aMont('non')) + aChamp('Chèques et espèces reçus, pas encore déposés', aMont('dep')) + aErr + aBoutons('asodepartok', 'Enregistrer'), 'Laisse vide ce qui ne te concerne pas. Modifiable tant qu\'aucune écriture n\'est saisie.'); break;
       case 'asodepartok': { const r = asoV('releve') === '' ? null : asoNb(asoV('releve'), true), n = asoNb(asoV('non'), true), d = asoNb(asoV('dep'), true); if (r == null) return asoErreur('Écris le solde du relevé.'); if (n == null || d == null) return asoErreur('Montant invalide.'); op('asso.depart', { x: { releve: r, nonDebite: n, aDeposer: d } }, 'Solde de départ : ' + eur(r)); break; }
       case 'asopayer': { const s = aSaisonVue(), j = aCotis(s).l.find(x => x.id === id), reste = (cts(j.du) - cts(j.regle)) / 100;
         if (!D.departSaisi) { toast('Saisis d\'abord le solde de départ (Comptes).', true); break; }
-        asoPan('Paiement de ' + esc(j.nom), aChamp('Montant', aMont('montant', reste), false) + aChamp('Date', '<input type="date" name="date" value="' + aDateDef() + '" min="' + D.annee1 + '-01-01">', false) + aChamp('Mode de paiement', '<select name="mode">' + options(D.modesRec, '', '— Choisir —') + '</select>') + '<p class="petit champ large" style="margin:0">Reste ' + eur(reste) + '. Baisse le montant pour un paiement en plusieurs fois. Un virement s\'enregistre une fois visible sur le relevé.</p>' + aErr + aBoutons('asopayerok', 'Enregistrer', ' data-id="' + esc(id) + '"')); break; }
+        asoPan('Paiement de ' + esc(j.nom), aChamp('Montant', aMont('montant', reste), false) + aChamp('Date', '<input type="date" name="date" value="' + aDateDef() + '" min="' + aDeb1() + '">', false) + aChamp('Mode de paiement', '<select name="mode">' + options(D.modesRec, '', '— Choisir —') + '</select>') + '<p class="petit champ large" style="margin:0">Reste ' + eur(reste) + '. Baisse le montant pour un paiement en plusieurs fois. Un virement s\'enregistre une fois visible sur le relevé.</p>' + aErr + aBoutons('asopayerok', 'Enregistrer', ' data-id="' + esc(id) + '"')); break; }
       case 'asopayerok': { const s = aSaisonVue(), j = aCotis(s).l.find(x => x.id === id), m = asoNb(asoV('montant')), mode = asoV('mode'), date = asoV('date');
         if (m == null) return asoErreur('Montant invalide.'); if (cts(m) > cts(j.du) - cts(j.regle)) return asoErreur('Il ne reste que ' + eur((cts(j.du) - cts(j.regle)) / 100) + ' à régler.'); if (!date) return asoErreur('Choisis la date.'); if (!mode) return asoErreur('Choisis le mode de paiement.');
         if (aAttente().some(o => o.donnees.x && o.donnees.x.jspId === id)) return asoErreur('Un paiement de ce JSP attend déjà d\'être envoyé.');
@@ -5607,8 +5609,8 @@
       case 'asopointer': asoPan('Pointer un relevé bancaire', aChamp('Date du relevé', '<input type="date" name="date" value="' + aDateDef() + '">', false) + aChamp('Solde du relevé', '<input name="solde" inputmode="decimal" autocomplete="off" placeholder="0,00">', false) + aErr + aBoutons('asopointerok', 'Comparer'), 'L\'appli compare le relevé avec le solde des comptes à cette date.'); break;
       case 'asopointerok': if (!asoV('date')) return asoErreur('Choisis la date.'); if (!/^[-−]?[\d\s]+([.,]\d{1,2})?$/.test(asoV('solde'))) return asoErreur('Solde invalide.'); op('asso.pointer', { date: asoV('date'), solde: asoV('solde') }, 'Pointage du relevé'); break;
       case 'asoreprise': { const s = el.getAttribute('data-s'), C = aCotis(s);
-        asoPan('Déjà réglé avant ' + D.annee1, '<div class="champ large">' + C.l.map(j => { const r = D.reprises.find(x => x.jspId === j.id && x.saison === s); return '<label class="aso-rep"><span>' + esc(j.nom) + '<span class="petit"> ' + esc(j.niveau) + '</span></span><input name="rep" data-id="' + esc(j.id) + '" inputmode="decimal" placeholder="0" value="' + (r && r.montant ? String(r.montant).replace('.', ',') : '') + '"></label>'; }).join('') + '<button class="btn lien" type="button" data-act="asoreptout" data-m="' + C.du + '">Tout mettre à ' + eur(C.du) + '</button></div>' + aErr + aBoutons('asorepriseok', 'Enregistrer', ' data-s="' + s + '"'), 'Cet argent est déjà dans le solde de départ : il compte pour le JSP, pas dans les recettes ' + D.annee1 + '.'); break; }
-      case 'asorepriseok': { const l = [...document.querySelectorAll('#fAso input[name=rep]')].map(i => ({ jspId: i.dataset.id, montant: asoNb(i.value, true) })); if (l.some(x => x.montant == null)) return asoErreur('Un des montants est invalide.'); op('asso.reprise', { saison: el.getAttribute('data-s'), lignes: l }, 'Cotisations réglées avant ' + D.annee1); break; }
+        asoPan('Déjà réglé avant le ' + aDeb1T(), '<div class="champ large">' + C.l.map(j => { const r = D.reprises.find(x => x.jspId === j.id && x.saison === s); return '<label class="aso-rep"><span>' + esc(j.nom) + '<span class="petit"> ' + esc(j.niveau) + '</span></span><input name="rep" data-id="' + esc(j.id) + '" inputmode="decimal" placeholder="0" value="' + (r && r.montant ? String(r.montant).replace('.', ',') : '') + '"></label>'; }).join('') + '<button class="btn lien" type="button" data-act="asoreptout" data-m="' + C.du + '">Tout mettre à ' + eur(C.du) + '</button></div>' + aErr + aBoutons('asorepriseok', 'Enregistrer', ' data-s="' + s + '"'), 'Cet argent est déjà dans le solde de départ : il compte pour le JSP, pas dans les recettes de l\'exercice.'); break; }
+      case 'asorepriseok': { const l = [...document.querySelectorAll('#fAso input[name=rep]')].map(i => ({ jspId: i.dataset.id, montant: asoNb(i.value, true) })); if (l.some(x => x.montant == null)) return asoErreur('Un des montants est invalide.'); op('asso.reprise', { saison: el.getAttribute('data-s'), lignes: l }, 'Cotisations réglées avant le ' + aDeb1T()); break; }
       case 'asoreptout': document.querySelectorAll('#fAso input[name=rep]').forEach(i => { i.value = el.getAttribute('data-m').replace('.', ','); }); break;
       case 'asomontant': { const s = el.getAttribute('data-s'); asoPan('Cotisation ' + s, aChamp('Montant par JSP', aMont('montant', D.saisons[s])) + aErr + aBoutons('asomontantok', 'Enregistrer', ' data-s="' + s + '"'), 'Le montant voté en assemblée générale.'); break; }
       case 'asomontantok': { const m = asoNb(asoV('montant')); if (m == null) return asoErreur('Montant invalide.'); op('asso.saison', { saison: el.getAttribute('data-s'), montant: m }, 'Montant de la cotisation'); break; }
@@ -5619,11 +5621,11 @@
         if (navigator.share) { try { await navigator.share({ text: t }); } catch (e) { } } else copier(t); break; }
       case 'asorecu': asoLire('asso.recu', { jspId: id, saison: aSaisonVue() }); break;
       case 'asorapport': asoLire('asso.rapport', { annee: an }); break;
-      case 'asotransmettre': if (confirm('Mettre le rapport financier ' + an + ' dans le Dossier, visible par tout le bureau ?')) op('asso.transmettre', { annee: an }, 'Rapport financier ' + an + ' transmis'); break;
+      case 'asotransmettre': if (confirm('Mettre le rapport financier ' + aExoNom(an) + ' dans le Dossier, visible par tout le bureau ?')) op('asso.transmettre', { annee: an }, 'Rapport financier ' + aExoNom(an) + ' transmis'); break;
       case 'asobudget': { const c = D.categories.filter(k => k.active), b = k => { const x = D.budgets.find(z => z.annee === an && z.type === k.type && z.cat === k.nom); return x && x.montant ? String(x.montant).replace('.', ',') : ''; };
-        asoPan('Budget ' + an, '<div class="champ large">' + ['Recette', 'Dépense'].map(t => '<h4 class="ev-h">' + t + 's</h4>' + c.filter(k => k.type === t).map(k => '<label class="aso-rep"><span>' + esc(k.nom) + '</span><input name="bud" data-t="' + t + '" data-c="' + esc(k.nom) + '" inputmode="decimal" placeholder="0" value="' + b(k) + '"></label>').join('')).join('') + '</div>' + aErr + aBoutons('asobudgetok', 'Enregistrer', ' data-a="' + an + '"')); break; }
-      case 'asobudgetok': { const l = [...document.querySelectorAll('#fAso input[name=bud]')].map(i => ({ type: i.dataset.t, cat: i.dataset.c, montant: asoNb(i.value, true) })); if (l.some(x => x.montant == null)) return asoErreur('Un des montants est invalide.'); op('asso.budget', { annee: an, lignes: l }, 'Budget ' + an); break; }
-      case 'asocloturer': if (confirm('Clôturer l\'exercice ' + an + ' ?\nPlus aucune écriture ne pourra être datée de ' + an + '. Cette action ne s\'annule pas depuis l\'appli.')) op('asso.cloturer', { annee: an }, 'Clôture de ' + an); break;
+        asoPan('Budget ' + aExoNom(an), '<div class="champ large">' + ['Recette', 'Dépense'].map(t => '<h4 class="ev-h">' + t + 's</h4>' + c.filter(k => k.type === t).map(k => '<label class="aso-rep"><span>' + esc(k.nom) + '</span><input name="bud" data-t="' + t + '" data-c="' + esc(k.nom) + '" inputmode="decimal" placeholder="0" value="' + b(k) + '"></label>').join('')).join('') + '</div>' + aErr + aBoutons('asobudgetok', 'Enregistrer', ' data-a="' + an + '"')); break; }
+      case 'asobudgetok': { const l = [...document.querySelectorAll('#fAso input[name=bud]')].map(i => ({ type: i.dataset.t, cat: i.dataset.c, montant: asoNb(i.value, true) })); if (l.some(x => x.montant == null)) return asoErreur('Un des montants est invalide.'); op('asso.budget', { annee: an, lignes: l }, 'Budget ' + aExoNom(an)); break; }
+      case 'asocloturer': if (confirm('Clôturer l\'exercice ' + aExoNom(an) + ' ?\nPlus aucune écriture ne pourra être datée d\'avant le 1er septembre ' + an + '. Cette action ne s\'annule pas depuis l\'appli.')) op('asso.cloturer', { annee: an }, 'Clôture de ' + aExoNom(an)); break;
       case 'asocat': { const t = el.getAttribute('data-t'), c = v ? D.categories.find(k => k.type === t && k.nom === v) : null;
         asoPan(c ? 'Modifier la catégorie' : 'Nouvelle catégorie', aChamp('Nom', '<input name="nom" maxlength="40" value="' + esc(v || '') + '">') + (c ? '<div class="champ large cases"><label><input type="checkbox" name="active"' + (c.active ? ' checked' : '') + '> Proposée dans les nouvelles écritures</label></div>' : '') + aErr + aBoutons('asocatok', 'Enregistrer', ' data-t="' + t + '" data-v="' + esc(v || '') + '"')); break; }
       case 'asocatok': { const n = asoV('nom'); if (!n) return asoErreur('Écris le nom.'); const x = { type: el.getAttribute('data-t'), nom: n }; if (v) { x.avant = v; x.active = asoV('active'); } op('asso.categorie', x, 'Catégorie ' + n); break; }
