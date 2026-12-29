@@ -6,6 +6,6 @@ window.APPLI_CONFIG = {
   // Adresse /exec de l'API du Sheet habillement (laisser COLLER_ICI tant qu'elle n'est pas déployée)
   API_HAB: 'https://script.google.com/macros/s/AKfycbz05nfoL4lID6ozYYpmkYzlahRzibcdIZw3Pj4hv1TAGd7BkTyU2LbyWTU_ns1Yc3Fg/exec',
   // ⬇️ Adresse /exec de l'API association : la coller entre les guillemets à la place de COLLER_ICI_ADRESSE_API_ASSO
-  API_ASSO: 'COLLER_ICI_ADRESSE_API_ASSO',
+  API_ASSO: 'https://script.google.com/macros/s/AKfycbwDScIuV3ZTHO1fSn81cYZzlrET4ZkQvkvVf40KAlJNj1hS0Uxr-aYunI8vHAzYYZrI/exec',
   VERSION: '1.21.0'
 };
