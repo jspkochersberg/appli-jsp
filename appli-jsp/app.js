@@ -1,12 +1,12 @@
-/* Gestion section JSP — v1.20.1 (espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
+/* Gestion section JSP — v1.21.0 (espace Asso · espace Évaluation · étapes 1 à 4 : planning, soirée, présences, fiche de suivi, livret fédéral, APC, suivi des JSP, exports, statistiques, fin de saison)
  * Les données viennent des Google Sheets via trois API (planning, fiche de suivi, évaluation).
  * L'appareil garde une copie pour travailler hors réseau. Toute modification passe par une « file d'envoi » :
  * chaque opération porte une clé unique et le serveur l'exécute une seule fois, même renvoyée après une coupure. */
 (function () {
   'use strict';
   const CFG = window.APPLI_CONFIG || {};
-  const APIS = { planning: CFG.API_PLANNING, fiche: CFG.API_FICHE, eval: CFG.API_EVAL, hab: CFG.API_HAB };
-  const STOCK = 'appliJSP.v1';
+  const APIS = { planning: CFG.API_PLANNING, fiche: CFG.API_FICHE, eval: CFG.API_EVAL, hab: CFG.API_HAB, asso: CFG.API_ASSO };
+  const STOCK = CFG.STOCK || 'appliJSP.v1'; // la copie de test garde ses données à part
   const ST = { VAL: 'Validé', ATT: 'En attente de validation', REV: 'À revoir', BROU: 'Brouillon' };
   const JOURS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
   const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
@@ -36,6 +36,8 @@
   let matFiltre = { veh: '', q: '' }, archQ = '';
 
   function sauver() {
+    // Appareil verrouillé sur une feuille : une synchro partie juste avant ne doit rien remettre derrière.
+    if (S.em && S.em.verrou && !emCode) Object.keys(S).forEach(k => { if (['em', 'outbox', 'refus', 'filtres'].indexOf(k) < 0) delete S[k]; });
     try { localStorage.setItem(STOCK, JSON.stringify(apercuU ? apercuU.reel : S)); }
     catch (e) { toast('Mémoire de l\'appareil pleine : les données n\'ont pas pu être gardées.', true); }
   }
@@ -47,6 +49,7 @@
     const url = APIS[module || 'planning'];
     if (!apiOk(module || 'planning')) throw new ErreurReseau('Adresse de l\'API « ' + (module || 'planning') + ' » non réglée (config.js).');
     if (apercuU && !(extra && extra.comme) && !/^(fiche\.lire|espacejsp\.apercu|memo\.liste|memo\.encadrants|memo\.ouvrir|sante|export\.[a-z]+)$/.test(action)) throw new Error('👁 Aperçu de ' + apercuU.nom + ' : lecture seule.');
+    if (CFG.TEST && (module || 'planning') !== 'asso' && !/^(sync|espace\.sync|eval\.sync|eval\.etat|fiche\.lire|espacejsp\.apercu|memo\.(liste|encadrants|ouvrir)|sante|export\.[a-z]+)$/.test(action)) throw new Error('🧪 Copie de test : seul l\'espace Asso enregistre.');
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), delai || 45000);
     charge++; majTourne();
     try {
@@ -79,6 +82,7 @@
 
   function appliquer(rep, op) {
     const m = op ? op.module || 'planning' : 'planning', meta = (op && op.meta) || {};
+    if (m === 'asso') { if (rep.data) aPoser(rep.data); if (op) reuNotesRecues(op); return; }
     if (m === 'hab') { if (rep.data) S.dataH = Object.assign({ version: S.dataH ? S.dataH.version : '' }, rep.data); return; }
     if (m === 'fiche') {
       if (op.action === 'fiche.archiver' && rep.id) { const o = ongletParId(meta.onglet); if (o) { o.archive = { id: rep.id, quand: new Date().toISOString() }; if (o.archiveEnAttente === op.cle) o.archiveEnAttente = null; if (o.erreurAuto) delete o.erreurAuto['fiche|']; } }
@@ -137,6 +141,12 @@
       catch (e) { horsLigne = true; }
       rendreFond(); return;
     }
+    if (S.mode === 'asso') { // bureau de l'association sans accès au reste de l'appli
+      if (S.outbox.length) return traiterFile();
+      try { const ra = await appel('sync', null, 'asso'); horsLigne = false; if (ra.auth === false || ra.bureau === false) return deconnexionForcee(); if (ra.ok) { S.dataA = ra; S.derniereSync = new Date().toISOString(); derniereErreur = ''; sauver(); } else derniereErreur = ra.erreur || ''; }
+      catch (e) { horsLigne = true; }
+      rendreFond(); return;
+    }
     if (S.outbox.length) return traiterFile();
     try {
       // v1.18 : les 4 modules sont interrogés en même temps (le planning n'est plus attendu avant les autres)
@@ -144,12 +154,12 @@
       const enParallele = !!S.data, lancer = () => autresMods.map(x => { const t0 = Date.now(); return appel('sync', null, x[0]).then(r => { notePerf(x[0], t0, r); return [x, r]; }, () => [x, null]); });
       const pAutres = enParallele ? lancer() : null;
       const t0p = Date.now();
-      const rep = await appel('sync', { appareil: { v: CFG.VERSION || '?', attente: S.outbox.length, ancien: S.outbox.length ? S.outbox[0].cree : '', ua: (navigator.userAgent.match(/(iPhone|iPad|Android[^;)]*|Windows|Mac OS X)/) || [''])[0] } });
+      const rep = await appel('sync', CFG.TEST ? null : { appareil: { v: CFG.VERSION || '?', attente: S.outbox.length, ancien: S.outbox.length ? S.outbox[0].cree : '', ua: (navigator.userAgent.match(/(iPhone|iPad|Android[^;)]*|Windows|Mac OS X)/) || [''])[0] } });
       horsLigne = false;
       if (rep.auth === false) return deconnexionForcee();
       if (!rep.ok) { derniereErreur = rep.erreur || 'Erreur du serveur.'; majEtat(); return; }
       notePerf('planning', t0p, rep);
-      S.data = rep; derniereErreur = '';
+      S.data = rep; derniereErreur = ''; assoSync();
       let autres = await Promise.all(pAutres || lancer());
       if (!enParallele && apiOk('hab') && peut('habillement') && !autres.some(a => a[0][0] === 'hab')) { const t0 = Date.now(); const rh = await appel('sync', null, 'hab').catch(() => null); notePerf('hab', t0, rh); autres = autres.concat([[['hab', 'dataH'], rh]]); }
       if (S.data && !peut('habillement')) autres = autres.filter(a => a[0][0] !== 'hab');
@@ -179,8 +189,8 @@
         finally { opEnVol = null; }
         if (!(op.meta && op.meta.auto)) autoSeul = false;
         horsLigne = false;
-        if (rep.auth === false && S.mode === 'jsp') { enCours = false; deconnexionForcee(); return; }
-        if (rep.auth === false && (op.module || 'planning') !== 'planning') { derniereErreur = 'Code pas encore reconnu par le module ' + (op.module === 'fiche' ? 'fiche' : op.module === 'hab' ? 'habillement' : 'présences') + ', nouvel essai dans un instant'; break; }
+        if (rep.auth === false && (S.mode === 'jsp' || S.mode === 'asso')) { enCours = false; deconnexionForcee(); return; }
+        if (rep.auth === false && (op.module || 'planning') !== 'planning') { derniereErreur = 'Code pas encore reconnu par le module ' + (op.module === 'fiche' ? 'fiche' : op.module === 'hab' ? 'habillement' : op.module === 'asso' ? 'association' : 'présences') + ', nouvel essai dans un instant'; break; }
         if (rep.auth === false) { enCours = false; deconnexionForcee(); return; }
         if (!rep.ok && /occupé/i.test(rep.erreur || '')) { derniereErreur = rep.erreur; break; }
         S.outbox.shift();
@@ -206,6 +216,7 @@
 
   function ajouterOp(action, donnees, libelle, module, meta) {
     if (apercuU) { toast('👁 Aperçu de ' + apercuU.nom + ' : lecture seule, rien n\'est enregistré.', true); rendre(); return null; }
+    if (CFG.TEST && module !== 'asso') { toast('🧪 Copie de test : seul l\'espace Asso enregistre. Rien n\'a été modifié.', true); rendre(); return null; }
     const op = { cle: uuid(), action: action, donnees: donnees, libelle: libelle, module: module || 'planning', meta: meta || null, cree: new Date().toISOString() };
     S.outbox.push(op);
     sauver(); rendre(); traiterFile();
@@ -264,8 +275,12 @@
         const rj = await appel('espace.sync', null, 'eval');
         if (rj.ok) { S.mode = 'jsp'; S.espace = rj; majNotifsEspace(); S.data = null; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = ''; espaceVue = 'accueil'; sauver(); rendre(); return null; }
       }
+      if (!rep.ok && rep.auth === false && apiOk('asso')) {
+        const ra = await appel('sync', null, 'asso');
+        if (ra.ok) { S.mode = 'asso'; S.dataA = ra; S.data = null; delete S.espace; S.asoVue = 'accueil'; S.asoOuvre = null; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = ''; sauver(); rendre(); return null; }
+      }
       if (!rep.ok) { S.code = ancien; return rep.erreur || 'Code refusé.'; }
-      delete S.mode; delete S.espace;
+      delete S.mode; delete S.espace; delete S.dataA; delete S.dataR; delete S.assoNon;
       S.data = rep; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = '';
       vue = S.vue = 'accueil'; sauver(); rendre();
       if (S.outbox.length) traiterFile(); else synchroniser();
@@ -277,12 +292,12 @@
     const nonArch = S.soiree && S.soiree.onglets ? S.soiree.onglets.filter(o => !o.archive).length : 0;
     const msg = (S.outbox.length ? S.outbox.length + ' envoi(s) en attente seront perdus.\n' : '') + (nonArch ? nonArch + ' fiche(s) de soirée non archivée(s) seront effacées de cet appareil.\n' : '');
     if (msg && !confirm(msg + 'Se déconnecter quand même ?')) return;
-    S = { outbox: [], refus: [], filtres: S.filtres };
+    S = { outbox: [], refus: [], filtres: S.filtres, em: S.em && S.em.file.length ? S.em : undefined };
     sauver(); fermerPanneau(); rendre();
   }
 
   function deconnexionForcee() {
-    S.code = null; S.data = null; delete S.mode; delete S.espace; sauver(); fermerPanneau(); rendre();
+    S.code = null; S.data = null; delete S.mode; delete S.espace; delete S.dataA; delete S.dataR; delete S.assoNon; sauver(); fermerPanneau(); rendre();
     toast('Ton code n\'est plus valide. Demande un nouveau code au responsable pédagogique.' +
       (S.outbox.length ? '\nTes ' + S.outbox.length + ' envoi(s) en attente partiront après reconnexion.' : ''), true);
   }
@@ -406,16 +421,20 @@
     return !!(a && app.contains(a) && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit)$/.test(a.type))));
   }
   /** Rendu déclenché en arrière-plan (synchro, envoi) : différé si l'utilisateur est en train d'écrire. */
-  function rendreFond() { if (S.code && (S.data || S.espace) && saisieEnCours()) { renduEnAttente = true; majEtat(); return; } rendre(); }
+  function rendreFond() { if (S.code && (S.data || S.espace || S.dataA) && saisieEnCours()) { renduEnAttente = true; majEtat(); return; } rendre(); }
   document.addEventListener('focusout', () => setTimeout(() => { if (renduEnAttente && !saisieEnCours()) { renduEnAttente = false; rendre(); } }, 80));
 
   function rendre() {
     renduEnAttente = false;
+    if (S.em && S.em.verrou) return rendreEm(); // tablette verrouillée sur la feuille d'émargement
     if (apercu && S.code && S.data && S.mode !== 'jsp') return rendreEspace();
     if (syncApresAuto && vue !== 'soiree' && !(S.espaceEnc === 'mescours' && S.mcOuvert) && !enCours && S.code) { syncApresAuto = 0; setTimeout(() => { if (!S.outbox.length) synchroniser(); }, 0); }
     if (S.code && S.mode === 'jsp' && S.espace) return rendreEspace();
+    if (S.code && S.mode === 'asso' && S.dataA) return rendreAsso();
     if (!S.code || !S.data) return rendreConnexion();
     if (S.espaceEnc === 'mescours' && !apercuU) { clearInterval(evTimer); evTimer = null; rendreMesCours(); verifNouv(); return; }
+    if (S.espaceEnc === 'reu' && !apercuU) { if (reuVisible()) { rendreReu(); return; } S.espaceEnc = 'section'; }
+    if (S.espaceEnc === 'asso' && !apercuU) { if (assoVisible()) { rendreAsso(); return; } S.espaceEnc = 'section'; }
     if (S.espaceEnc === 'evaluation' && !apercuU) { if (evVisible()) { rendreEval(); verifNouv(); return; } S.espaceEnc = 'section'; }
     clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
     const d = S.data, dr = d.droits;
@@ -1761,8 +1780,8 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
-  const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement' };
+  const VERSIONS_API = { asso: '1.2.0', planning: '1.11.0', fiche: '1.8.0', eval: '1.13.0', hab: '1.4.0' };
+  const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement', asso: 'Association' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
   const pausesDuNiveau = niv => (S.dataE ? S.dataE.jsp : []).filter(j => j.niveau === niv && j.statut === 'Actif' && enPause(j.id));
@@ -1839,7 +1858,7 @@
       (x.n ? ' data-n="' + x.n + '"' : '') + (x.date ? ' data-date="' + x.date + '"' : '') + '><span class="todo-ic">' + x.ic + '</span><span>' + esc(x.txt) + '</span></button>' +
       '<button class="notif-x" data-act="todox" data-k="' + x.k + '" data-sig="' + x.sig + '" aria-label="Masquer cette tâche" title="Masquer cette tâche (elle revient si elle change)">✕</button></div>').join('') : '<div class="vide">✅ Rien à faire pour l\'instant.</div>';
     const nNl = notifsVisibles().filter(n => !n.lu).length || notifsVisibles().length;
-    return secAccueil('notifs', 'Notifications', nNl, vueNotifs() + (actSuit() ? '<div class="btns"><button class="btn lien" data-act="activite">📰 Tout voir dans Activité ›</button></div>' : '')) +
+    return reuCarte() + secAccueil('notifs', 'Notifications', nNl, vueNotifs() + (actSuit() ? '<div class="btns"><button class="btn lien" data-act="activite">📰 Tout voir dans Activité ›</button></div>' : '')) +
       secAccueil('afaire', 'À faire', l.filter(x => x.niv !== 'info').length || l.length, items +
       (nbM ? '<div class="btns"><button class="btn lien" data-act="todoreaff">Réafficher ' + (nbM > 1 ? 'les ' + nbM + ' tâches masquées' : 'la tâche masquée') + '</button></div>' : ''));
   }
@@ -2839,8 +2858,9 @@
    * v1.17 — ESPACE « MES COURS » (préparer, mode cours le soir, bilan)
    * ===================================================================== */
   const METHODES = ['Exposé', 'Démonstration', 'Pratique', 'Jeu', 'Mise en situation', 'Évaluation', 'Autre'];
-  const basculeEnc = () => apercuU ? '' : '<div class="bascule"><button class="' + (S.espaceEnc !== 'mescours' && S.espaceEnc !== 'evaluation' ? 'on' : '') + '" data-act="espenc" data-v="section">Section</button><button class="' + (S.espaceEnc === 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="mescours">Mes cours</button>' +
-    (evVisible() ? '<button class="' + (S.espaceEnc === 'evaluation' ? 'on' : '') + '" data-act="espenc" data-v="evaluation"' + (S.dataE && S.dataE.evalOuvert ? '' : ' title="Masqué pour les autres" aria-label="Évaluation (masqué pour les autres)"') + '>' + (S.dataE && S.dataE.evalOuvert ? '' : '🔒 ') + '<span class="bl">Évaluation</span><span class="bc">Éval.</span></button>' : '') + '</div>';
+  const basculeEnc = () => apercuU ? '' : '<div class="bascule"><button class="' + (['mescours', 'evaluation', 'asso'].indexOf(S.espaceEnc) < 0 ? 'on' : '') + '" data-act="espenc" data-v="section">Section</button><button class="' + (S.espaceEnc === 'mescours' ? 'on' : '') + '" data-act="espenc" data-v="mescours">Mes cours</button>' +
+    (evVisible() ? '<button class="' + (S.espaceEnc === 'evaluation' ? 'on' : '') + '" data-act="espenc" data-v="evaluation"' + (S.dataE && S.dataE.evalOuvert ? '' : ' title="Masqué pour les autres" aria-label="Évaluation (masqué pour les autres)"') + '>' + (S.dataE && S.dataE.evalOuvert ? '' : '🔒 ') + '<span class="bl">Évaluation</span><span class="bc">Éval.</span></button>' : '') +
+    (assoVisible() ? '<button class="' + (S.espaceEnc === 'asso' ? 'on' : '') + '" data-act="espenc" data-v="asso">Asso</button>' : '') + '</div>';
   const equipeDe = c => [c.leader, c.enc2, c.enc3].filter(Boolean);
   const monRole = c => c.leader === moi().nom ? 'leader' : [c.enc2, c.enc3].indexOf(moi().nom) >= 0 ? 'appui' : '';
   const mesCoursMC = () => (S.data.cours || []).filter(c => c.n && c.date && c.statut === ST.VAL && monRole(c));
@@ -3601,6 +3621,9 @@
 
   /* ---------- Actions (un seul gestionnaire pour tout) ---------- */
   async function agir(act, el) {
+    if (/^rx/.test(act)) return agirReu(act, el);
+    if (S.em && S.em.verrou) return;
+    if (/^aso/.test(act)) return agirAsso(act, el);
     if (S.data && agirEval(act, el)) return;
     if (agirV119(act, el)) return;
     if ((S.data || act === 'theme' || act === 'nouveautes') && agirMC(act, el)) return;
@@ -4309,6 +4332,8 @@
 
   /** Changements de listes (select avec data-act-change). */
   function agirChange(act, el) {
+    if (/^rx/.test(act)) return agirChangeReu(act, el);
+    if (/^aso/.test(act)) return agirChangeAsso(act, el);
     if (/^ev/.test(act) && agirChangeEval(act, el)) return;
     if (agirChangeMC(act, el)) return;
     const o = ongletActif();
@@ -4340,6 +4365,8 @@
 
   /** Saisie dans la fiche ou les présences : l'état est mis à jour et gardé sur l'appareil, sans redessiner l'écran. */
   function majChamp(ev) {
+    if (ev.target.dataset && ev.target.dataset.rxn != null) return reuSaisie(ev.target);
+    if (S.em && S.em.verrou || S.mode === 'asso' || S.espaceEnc === 'asso' || S.espaceEnc === 'reu') return;
     if (S.espaceEnc === 'evaluation' && majChampEval(ev)) return;
     const el = ev.target, d = el.dataset || {}, o = ongletActif();
     if (d.pc) { majPrep(el, ev); return; }
@@ -5331,6 +5358,599 @@
     if (rep.banque) D.banque = rep.banque;
     if (rep.modeles) D.modeles = rep.modeles;
     if (a === 'eval.valider' || a === 'eval.rouvrir') { evSyncT = 0; setTimeout(() => evCharger(true), 300); }
+  }
+
+  /* =====================================================================
+   * v1.21 — ESPACE « ASSO » (bureau de l'association : président, trésorière, secrétaire)
+   *  Le serveur (API du Sheet Association) décide de tout : il n'envoie à chacun que ce qu'il a le droit de voir.
+   *  S.dataA = données reçues ; S.mode === 'asso' = personne du bureau sans accès au reste de l'appli.
+   * ===================================================================== */
+  const AD = () => S.dataA || null;
+  const assoVisible = () => !!(apiOk('asso') && AD() && !apercuU);
+  const aTres = () => AD().moi.fonction === 'Trésorière', aPres = () => AD().moi.fonction === 'Président', aSecr = () => AD().moi.fonction === 'Secrétaire';
+  let asoFiltre = 'tous', asoEcrF = 'tout', asoAnnee = null, asoForm = null, asoOccupe = false;
+  const cts = x => Math.round((Number(x) || 0) * 100);
+  function eur(x) { const c = cts(x), a = Math.abs(c); return (c < 0 ? '−' : '') + String(Math.floor(a / 100)).replace(/\B(?=(\d{3})+$)/g, '\u202f') + (a % 100 ? ',' + pad(a % 100) : '') + '\u00a0€'; }
+  const aDateC = iso => { const d = dObj(iso); return d.getDate() + (d.getDate() === 1 ? 'er' : '') + ' ' + MOIS[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); };
+  /** Date proposée dans les formulaires : aujourd'hui, sans remonter avant le premier exercice. */
+  const aDateDef = () => { const a = auj(), m = AD().annee1 + '-01-01'; return a < m ? m : a; };
+  const aAttente = () => S.outbox.filter(o => o.module === 'asso');
+
+  /** Une personne hors bureau n'est interrogée qu'une fois par jour : l'espace n'existe pas pour elle. */
+  async function assoSync() {
+    if (!apiOk('asso') || apercuU || !S.code || S.mode === 'jsp') return;
+    const code = S.code;
+    if (S.assoNon && S.assoNon.c === empreinte(code) && Date.now() - S.assoNon.t < 864e5) return;
+    let r; try { r = await appel('sync', null, 'asso'); } catch (e) { return; }
+    if (S.code !== code || apercuU) return;
+    if (r.ok) { aPoser(r); if (S.dataA) S.dataA.version = r.version; delete S.assoNon; }
+    else if (r.bureau === false || r.auth === false) { delete S.dataA; delete S.dataR; S.assoNon = { c: empreinte(code), t: Date.now() }; if (S.espaceEnc === 'asso' || S.espaceEnc === 'reu') S.espaceEnc = 'section'; }
+    else return;
+    sauver(); if (!couche.innerHTML) rendreFond();
+  }
+
+  /** Total réglé par un JSP pour une saison (paiements + ce qui a été réglé avant l'appli). */
+  function aRegle(jid, s) {
+    const D = AD();
+    return (D.ecritures.filter(e => e.type === 'Recette' && e.jspId === jid && e.saison === s).reduce((t, e) => t + cts(e.montant), 0) + D.reprises.filter(r => r.jspId === jid && r.saison === s).reduce((t, r) => t + cts(r.montant), 0)) / 100;
+  }
+  /** JSP suivis pour la saison : les actifs, et ceux qui sont partis mais ont payé. */
+  function aCotis(s) {
+    const D = AD(), du = D.saisons[s] || 0;
+    const l = D.membres.jsp.map(j => { const r = aRegle(j.id, s); return { id: j.id, nom: j.nom, niveau: j.niveau, actif: j.actif, regle: r, du: du, etat: cts(r) >= cts(du) ? 'ok' : r > 0 ? 'part' : 'rien' }; }).filter(j => j.actif || j.regle > 0);
+    l.sort((a, b) => a.niveau.localeCompare(b.niveau) || a.nom.localeCompare(b.nom, 'fr'));
+    return { l: l, du: du, recu: l.reduce((t, j) => t + cts(j.regle), 0) / 100, total: l.filter(j => j.actif || j.etat === 'ok').length * du, suivre: l.filter(j => j.actif && j.etat !== 'ok') };
+  }
+  const aSaisonVue = () => S.asoSaison && AD().saisons[S.asoSaison] != null ? S.asoSaison : AD().saison;
+  const aDeposer = () => AD().ecritures.filter(e => e.banque === 'À déposer');
+  const A_ST = { ok: ['valide', 'À jour'], part: ['revoir', 'En cours'], rien: ['alerte-b', 'En attente'] };
+  const aLigne = (t, d, droite, act, extra) => '<' + (act ? 'button' : 'div') + ' class="aso-l"' + (act ? ' data-act="' + act + '"' + (extra || '') : '') + '><span class="aso-c"><b>' + t + '</b>' + (d ? '<span class="petit">' + d + '</span>' : '') + '</span>' + (droite || '') + '</' + (act ? 'button' : 'div') + '>';
+  const aBadge = (cl, t) => '<span class="statut ' + cl + '">' + t + '</span>';
+  const aChamp = (lib, html, large) => '<div class="champ' + (large === false ? '' : ' large') + '"><label>' + lib + '</label>' + html + '</div>';
+  const aMont = (n, v) => '<input name="' + n + '" inputmode="decimal" autocomplete="off" placeholder="0,00" value="' + esc(v == null ? '' : String(v).replace('.', ',')) + '">';
+  const aErr = '<p id="asoErr" class="alerte rouge champ large" role="alert" style="display:none;margin:0"></p>';
+  const aBoutons = (act, lib, extra) => '<div class="champ large"><div class="btns"><button class="btn principal" type="button" data-act="' + act + '"' + (extra || '') + '>' + lib + '</button><button class="btn contour" type="button" data-act="fermer">Annuler</button></div></div>';
+  const aPuces = (nom, l, v) => '<div class="filtres" role="group">' + l.map(x => '<button type="button" class="puce' + (x[0] === v ? ' actif' : '') + '" aria-pressed="' + (x[0] === v) + '" data-act="asofiltre" data-k="' + nom + '" data-v="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>';
+
+  function rendreAsso() {
+    clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
+    const D = AD(), y = window.scrollY, seul = S.mode === 'asso', compta = !aSecr();
+    const vues = ['accueil', 'membres'].concat(compta ? ['comptes'] : [], ['reunions', 'dossier'], seul ? ['moi'] : []);
+    if (vues.indexOf(S.asoVue) < 0) S.asoVue = 'accueil';
+    if (!compta && S.asoOuvre && S.asoOuvre.m !== 'feuille') S.asoOuvre = null;
+    const o = S.asoOuvre, L = { accueil: ['🏠', 'Accueil'], membres: ['👥', 'Membres'], comptes: ['💶', 'Comptes'], reunions: ['🗓️', 'Réunions'], dossier: ['📁', 'Dossier'], moi: ['👤', 'Profil'] };
+    const att = aAttente();
+    const contenu = o && o.m === 'jsp' ? asoVueJsp(o.id) : o && o.m === 'bilan' ? asoVueBilan() : S.asoVue === 'membres' ? asoVueMembres() : S.asoVue === 'reunions' ? asoVueReunions() : S.asoVue === 'comptes' ? asoVueComptes() : S.asoVue === 'dossier' ? asoVueDossier() : S.asoVue === 'moi' ? asoVueMoi() : asoVueAccueil();
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Association', D.moi.nom + ' · ' + D.moi.fonction, seul ? '' : basculeEnc(), 'as') + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
+      '<main>' + (D.test ? '<div class="alerte">🧪 <b>Mode test</b> : ces comptes sont des essais, ils seront effacés avant l\'utilisation réelle.</div>' : '') +
+      (att.length ? '<div class="alerte">⏳ En attente d\'envoi, à ne pas ressaisir :<br>' + att.map(x => '• ' + esc(x.libelle)).join('<br>') + '</div>' : '') +
+      S.refus.map((r, i) => r.op.module === 'asso' ? '<div class="alerte rouge"><b>Refusé : ' + esc(r.libelle) + '</b><br>' + esc(r.erreur) + '<br><button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer ce message</button></div>' : '').join('') + contenu + '</main>' +
+      '<nav class="nav">' + vues.map(v => '<button data-act="asovue" data-v="' + v + '" class="' + (S.asoVue === v ? 'actif' : '') + '"><span class="ico">' + L[v][0] + '</span>' + L[v][1] + '</button>').join('') + '</nav>';
+    window.scrollTo(0, y); majEtat(); majHaut();
+  }
+
+  /* ---------- Accueil ---------- */
+  function asoAFaire() {
+    const D = AD(), l = [], a = auj(), J30 = plusJours(a, 30), x = (t, d, act, extra) => l.push([t, d, act, extra]);
+    if (aTres()) {
+      if (!D.departSaisi) x('Saisir le solde de départ', 'À partir du relevé bancaire au 31 décembre ' + (D.annee1 - 1), 'asodepart');
+      const dep = aDeposer(); if (dep.length) x('Déposer ' + eur(D.soldes.aDeposer) + ' à la banque', dep.length + ' somme' + (dep.length > 1 ? 's' : '') + ' en attente', 'asodeposer');
+      const sj = D.ecritures.filter(e => e.type === 'Dépense' && !e.justif && !e.corrige && !e.corrigeePar); if (sj.length) x('Ajouter ' + sj.length + ' justificatif' + (sj.length > 1 ? 's' : ''), sj.slice(0, 2).map(e => esc(e.lib) + ', ' + eur(e.montant)).join(' · '), 'asovue', ' data-v="comptes"');
+    }
+    if (!aSecr()) {
+      const C = aCotis(D.saison); if (C.suivre.length && D.departSaisi) x(C.suivre.length + ' cotisation' + (C.suivre.length > 1 ? 's' : '') + ' à suivre', 'Saison ' + D.saison, 'asovue', ' data-v="membres"');
+      D.exercices.filter(e => !e.clos && a > e.annee + '-12-31').forEach(e => x('Clôturer l\'exercice ' + e.annee, aTres() ? 'Après le dernier relevé de décembre' : 'À faire par la trésorière', 'asobilan', ' data-a="' + e.annee + '"'));
+    }
+    (D.reunions || []).filter(k => k.feuille === 'Attente secrétaire').forEach(k => { if (aSecr()) x('Signer une feuille d\'émargement', esc(k.nom), 'rxvoir', ' data-m="feuille" data-id="' + k.id + '"'); });
+    if (aPres()) D.acces.filter(z => !z.viaPlanning && !z.code).forEach(z => x('Créer le code de ' + esc(z.nom), 'Sans code, pas d\'accès à l\'espace Asso', 'asovue', ' data-v="dossier"'));
+    D.echeances.filter(e => e.date <= J30).forEach(e => x(esc(e.titre), (e.date < a ? '⚠️ En retard depuis le ' : 'Pour le ') + aDateC(e.date), 'asovue', ' data-v="dossier"'));
+    if (aPres() && !D.documents.some(d => d.type === 'Statuts')) x('Ajouter les statuts', 'Dans le Dossier, au format PDF', 'asovue', ' data-v="dossier"');
+    return l;
+  }
+  function asoVueAccueil() {
+    const D = AD(), l = asoAFaire();
+    let h = '<div class="bloc"><h3>À faire</h3>' + (l.length ? l.map(x => aLigne(x[0], x[1], '<span class="aso-f" aria-hidden="true">›</span>', x[2], x[3])).join('') : '<p class="petit">Rien à faire pour le moment.</p>') + '</div>';
+    if (!aSecr()) {
+      const e = D.exercices[D.exercices.length - 1], C = aCotis(D.saison), p = C.total ? Math.min(100, Math.round(C.recu / C.total * 100)) : 0, n = k => C.l.filter(j => j.etat === k && (j.actif || k === 'ok')).length;
+      h += '<button class="bloc aso-bloc" data-act="asovue" data-v="comptes"><span class="bloc-tete"><b>Compte de l\'association</b><span class="petit">exercice ' + e.annee + '</span></span><span class="aso-gros">' + eur(D.soldes.banque) + '</span>' +
+        '<span class="aso-2"><span class="aso-plus">Recettes ' + eur(e.totRec) + '</span><span class="aso-moins">Dépenses ' + eur(e.totDep) + '</span></span>' + (D.soldes.aDeposer ? '<span class="petit">Plus ' + eur(D.soldes.aDeposer) + ' à déposer</span>' : '') + '</button>' +
+        '<button class="bloc aso-bloc" data-act="asovue" data-v="membres"><span class="bloc-tete"><b>Cotisations ' + D.saison + '</b><span class="petit">' + eur(C.recu) + ' sur ' + eur(C.total) + '</span></span><span class="aso-jauge"><span style="width:' + p + '%"></span></span><span class="petit">' + n('ok') + ' JSP à jour, ' + n('part') + ' en plusieurs fois, ' + n('rien') + ' en attente</span></button>';
+    }
+    return h;
+  }
+
+  /* ---------- Membres et cotisations ---------- */
+  function asoVueMembres() {
+    const D = AD(), M = D.membres;
+    const fin = '<div class="bloc"><h3>Encadrants (' + M.encadrants.length + ')</h3><p class="petit">Membres, exonérés de cotisation.</p>' + M.encadrants.map(n => aLigne(esc(n))).join('') + '</div>' +
+      '<div class="bloc"><h3>Comité</h3>' + M.comite.map(c => aLigne(esc(c.nom), esc(c.fonction))).join('') + '</div>';
+    if (aSecr()) return '<div class="bloc"><h3>JSP (' + M.jsp.filter(j => j.actif).length + ')</h3>' + M.jsp.filter(j => j.actif).sort((a, b) => a.niveau.localeCompare(b.niveau) || a.nom.localeCompare(b.nom, 'fr')).map(j => aLigne(esc(j.nom), esc(j.niveau))).join('') + '</div>' + fin;
+    const s = aSaisonVue(), C = aCotis(s), l = asoFiltre === 'suivre' ? C.suivre : C.l, p = C.total ? Math.min(100, Math.round(C.recu / C.total * 100)) : 0, sais = Object.keys(D.saisons).sort().reverse();
+    return (sais.length > 1 ? '<div class="champ" style="margin-bottom:10px"><label for="asoS">Saison</label><select id="asoS" data-act-change="asosaison">' + options(sais, s) + '</select></div>' : '') +
+      '<div class="bloc"><div class="bloc-tete"><h3>Cotisations ' + s + '</h3><span class="petit">' + eur(C.du) + ' par JSP</span></div><div class="aso-gros">' + eur(C.recu) + '</div><span class="aso-jauge"><span style="width:' + p + '%"></span></span><div class="petit">' + (C.suivre.length ? 'Reste ' + eur(C.suivre.reduce((t, j) => t + cts(j.du) - cts(j.regle), 0) / 100) : 'Tout est réglé') + ' · total attendu ' + eur(C.total) + '</div>' +
+      (aTres() ? '<div class="btns-l"><button class="btn lien" data-act="asomontant" data-s="' + s + '">Modifier le montant</button>' + (Number(s.slice(0, 4)) < D.annee1 ? '<button class="btn lien" data-act="asoreprise" data-s="' + s + '">Déjà réglé avant ' + D.annee1 + '</button>' : '') + '</div>' : '') + '</div>' +
+      aPuces('asoFiltre', [['tous', 'Tous (' + C.l.length + ')'], ['suivre', 'À suivre (' + C.suivre.length + ')']], asoFiltre) +
+      '<div class="bloc">' + (l.length ? l.map(j => aLigne(esc(j.nom), esc(j.niveau) + (j.actif ? '' : ' · a quitté la section') + (j.etat === 'part' ? ' · ' + eur(j.regle) + ' sur ' + eur(j.du) : ''), aBadge(A_ST[j.etat][0], A_ST[j.etat][1]), 'asojsp', ' data-id="' + esc(j.id) + '"')).join('') : '<p class="petit">Toutes les cotisations sont réglées.</p>') +
+      (C.suivre.length && aTres() ? '<div class="btns"><button class="btn contour" data-act="asorelance">Préparer un message de relance</button></div>' : '') + '</div>' + fin;
+  }
+  function asoVueJsp(id) {
+    const D = AD(), s = aSaisonVue(), j = aCotis(s).l.find(x => x.id === id); if (!j) { S.asoOuvre = null; return asoVueMembres(); }
+    const reste = (cts(j.du) - cts(j.regle)) / 100, ecr = D.ecritures.filter(e => e.jspId === id && e.saison === s), rep = D.reprises.filter(r => r.jspId === id && r.saison === s && r.montant);
+    return '<button class="btn lien" data-act="asoretour">‹ Membres</button><div class="bloc"><div class="bloc-tete"><h3>' + esc(j.nom) + '</h3>' + aBadge(A_ST[j.etat][0], A_ST[j.etat][1]) + '</div><div class="petit">' + esc(j.niveau) + ' · cotisation ' + s + '</div><div class="aso-gros">' + eur(j.regle) + '</div><span class="aso-jauge"><span style="width:' + Math.min(100, j.du ? j.regle / j.du * 100 : 0) + '%"></span></span><div class="petit">' + (reste > 0 ? 'Reste ' + eur(reste) + ' sur ' + eur(j.du) : 'Cotisation soldée') + '</div>' +
+      (aTres() ? '<div class="btns">' + (reste > 0 ? '<button class="btn principal" data-act="asopayer" data-id="' + esc(id) + '">Enregistrer un paiement</button>' : '') + (j.regle > 0 ? '<button class="btn contour" data-act="asorecu" data-id="' + esc(id) + '">Reçu PDF</button>' : '') + '</div>' : '') + '</div>' +
+      '<div class="bloc"><h3>Paiements reçus</h3>' + (rep.map(r => aLigne(eur(r.montant), 'Avant le 1er janvier ' + D.annee1)).join('') + ecr.map(asoLigneEcr).join('') || '<p class="petit">Aucun paiement pour cette saison.</p>') + '</div>';
+  }
+
+  /* ---------- Comptes ---------- */
+  function asoLigneEcr(e) {
+    const moins = e.type === 'Dépense', m = moins ? -e.montant : e.montant;
+    const d = [aDateC(e.date), esc(e.mode), e.jsp ? esc(e.jsp) : '', e.banque === 'À déposer' ? 'à déposer' : '', e.type === 'Dépense' && !e.justif && !e.corrige && !e.corrigeePar ? '<span class="aso-manque">justificatif manquant</span>' : '', e.corrigeePar ? 'corrigée par ' + e.corrigeePar : ''].filter(Boolean).join(' · ');
+    return aLigne(esc(e.lib || e.cat), d, '<span class="aso-m ' + (m < 0 ? 'aso-moins' : 'aso-plus') + (e.corrigeePar || e.corrige ? ' aso-barre' : '') + '">' + (m > 0 ? '+' : '') + eur(m) + '</span>', 'asoecr', ' data-id="' + e.id + '"');
+  }
+  function asoAn() { const l = AD().exercices.map(e => e.annee); return l.indexOf(asoAnnee) >= 0 ? asoAnnee : l[l.length - 1]; }
+  const asoChoixAn = () => { const l = AD().exercices.map(e => e.annee); return l.length > 1 ? '<div class="champ" style="margin-bottom:10px"><label for="asoA">Exercice</label><select id="asoA" data-act-change="asoannee">' + options(l.slice().reverse(), asoAn()) + '</select></div>' : ''; };
+  function asoVueComptes() {
+    const D = AD(), an = asoAn(), P = D.pointage, tr = aTres();
+    if (!D.departSaisi) return '<div class="bloc"><h3>Solde de départ</h3><p>Les comptes commencent le 1er janvier ' + D.annee1 + '. ' + (tr ? 'Prends le relevé bancaire au 31 décembre ' + (D.annee1 - 1) + '.' : 'Sophie doit d\'abord saisir le solde du relevé bancaire.') + '</p>' + (tr ? '<div class="btns"><button class="btn principal" data-act="asodepart">Saisir le solde de départ</button></div>' : '') + '</div>';
+    const l = D.ecritures.filter(e => e.date.slice(0, 4) === String(an) && (asoEcrF === 'tout' || e.type === asoEcrF)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    return '<div class="bloc"><div class="petit">Solde en banque, selon les comptes</div><div class="aso-gros">' + eur(D.soldes.banque) + '</div><div class="petit">' + (P ? 'Dernier pointage : relevé du ' + aDateC(P.date) + ', ' + (P.ecart ? '<b class="aso-manque">écart de ' + eur(P.ecart) + '</b>' : 'aucun écart') : 'Jamais comparé à un relevé bancaire') + '</div>' +
+      '<div class="btns">' + (tr ? '<button class="btn contour" data-act="asopointer">Pointer un relevé</button>' : '') + '<button class="btn contour" data-act="asobilan" data-a="' + an + '">Bilan et budget</button></div>' +
+      (tr && !D.ecritures.some(e => e.type !== 'Report') ? '<button class="btn lien" data-act="asodepart">Modifier le solde de départ</button>' : '') + '</div>' +
+      (D.soldes.aDeposer ? '<div class="bloc"><h3>À déposer : ' + eur(D.soldes.aDeposer) + '</h3>' + aDeposer().map(e => '<div class="petit">' + eur(e.montant) + ' · ' + esc(e.mode) + (e.jsp ? ' · ' + esc(e.jsp) : ' · ' + esc(e.lib)) + '</div>').join('') + (tr ? '<div class="btns"><button class="btn principal" data-act="asodeposer">Enregistrer un dépôt</button></div>' : '') + '</div>' : '') +
+      asoChoixAn() + aPuces('asoEcrF', [['tout', 'Tout'], ['Recette', 'Recettes'], ['Dépense', 'Dépenses']], asoEcrF) +
+      '<div class="bloc"><h3>Écritures ' + an + '</h3>' + (l.map(asoLigneEcr).join('') || '<p class="petit">Aucune écriture.</p>') + '</div>' +
+      (tr ? '<button class="fab" data-act="asoecrire">＋ Écriture</button>' : '');
+  }
+  function asoVueBilan() {
+    const D = AD(), an = asoAn(), E = D.exercices.find(e => e.annee === an), tr = aTres();
+    const bud = (y, t, c) => { const b = D.budgets.find(k => k.annee === y && k.type === t && k.cat === c); return b ? b.montant : 0; };
+    const tab = (t, o, tot) => { const c = [...new Set(D.categories.filter(k => k.type === t && (k.active || o[k.nom] || bud(an, t, k.nom) || bud(an + 1, t, k.nom))).map(k => k.nom).concat(Object.keys(o)))], som = y => c.reduce((s, k) => s + cts(bud(y, t, k)), 0) / 100, cel = v => v ? eur(v) : '–';
+      return '<div class="bloc"><table class="aso-t"><thead><tr><th scope="col">' + t + 's</th><th scope="col">Budget ' + an + '</th><th scope="col">' + an + '</th><th scope="col">Budget ' + (an + 1) + '</th></tr></thead><tbody>' + c.map(k => '<tr><th scope="row">' + esc(k) + '</th><td>' + cel(bud(an, t, k)) + '</td><td>' + cel(o[k]) + '</td><td>' + cel(bud(an + 1, t, k)) + '</td></tr>').join('') + '</tbody><tfoot><tr><th scope="row">Total</th><td>' + cel(som(an)) + '</td><td>' + eur(tot) + '</td><td>' + cel(som(an + 1)) + '</td></tr></tfoot></table></div>'; };
+    return '<button class="btn lien" data-act="asoretour">‹ Comptes</button>' + asoChoixAn() + (E.clos ? '<div class="alerte">🔒 Exercice clôturé le ' + aDateC(E.le) + ' par ' + esc(E.par) + '.</div>' : '') + tab('Recette', E.rec, E.totRec) + tab('Dépense', E.dep, E.totDep) +
+      '<div class="bloc"><h3>Trésorerie</h3>' + aLigne('Au 1er janvier ' + an, '', '<b>' + eur(E.ouverture) + '</b>') + aLigne('Résultat', 'Recettes moins dépenses', '<b>' + eur(E.resultat) + '</b>') + aLigne(E.clos ? 'Au 31 décembre ' + an : 'À ce jour', '', '<b>' + eur(E.cloture) + '</b>') + '</div>' +
+      '<div class="btns"><button class="btn principal" data-act="asorapport" data-a="' + an + '">Rapport financier PDF</button>' + (tr ? '<button class="btn contour" data-act="asotransmettre" data-a="' + an + '">Transmettre au bureau</button><button class="btn contour" data-act="asobudget" data-a="' + an + '">Budget ' + an + '</button><button class="btn contour" data-act="asobudget" data-a="' + (an + 1) + '">Budget ' + (an + 1) + '</button>' + (!E.clos && auj() > an + '-12-31' ? '<button class="btn danger" data-act="asocloturer" data-a="' + an + '">Clôturer ' + an + '</button>' : '') : '') + '</div>' +
+      (tr ? '<p class="petit">« Transmettre » met le rapport dans le Dossier : Virginie le voit sans accéder aux comptes.</p>' : '');
+  }
+
+  /* ---------- Dossier ---------- */
+  function asoVueDossier() {
+    const D = AD(), ed = !aTres(), a = auj();
+    return '<div class="bloc"><h3>Échéances</h3>' + (D.echeances.map(e => aLigne(esc(e.titre), aDateC(e.date) + (e.annuel ? ' · tous les ans' : '') + (e.detail ? '<br>' + esc(e.detail) : ''), e.date < a ? aBadge('alerte-b', 'En retard') : e.date <= plusJours(a, 30) ? aBadge('revoir', 'Bientôt') : '', ed ? 'asoeche' : '', ' data-id="' + e.id + '"')).join('') || '<p class="petit">Aucune échéance.</p>') + (ed ? '<div class="btns"><button class="btn contour" data-act="asoeche">Ajouter une échéance</button></div>' : '') + '</div>' +
+      '<div class="bloc"><h3>Documents</h3>' + (D.documents.slice().sort((x, y) => x.type.localeCompare(y.type, 'fr') || y.le.localeCompare(x.le)).map(d => aLigne(esc(d.titre), esc(d.type) + ' · ' + aDateC(d.le) + (d.financier ? ' · 🔒 financier, non visible par Virginie' : ''), '<span class="aso-f" aria-hidden="true">›</span>', 'asodoc', ' data-id="' + d.id + '"')).join('') || '<p class="petit">Aucun document. Commence par les statuts et l\'inscription au tribunal.</p>') + (ed ? '<div class="btns"><button class="btn contour" data-act="asodocaj">Ajouter un document</button></div>' : '') + '</div>' +
+      (aTres() ? '<div class="bloc"><h3>Catégories</h3><p class="petit">Touche une catégorie pour la renommer ou la masquer.</p>' + ['Recette', 'Dépense'].map(t => '<h4 class="ev-h">' + t + 's</h4>' + D.categories.filter(c => c.type === t).map(c => aLigne(esc(c.nom), '', c.active ? '' : aBadge('brouillon', 'masquée'), c.nom === 'Cotisations' ? '' : 'asocat', ' data-t="' + t + '" data-v="' + esc(c.nom) + '"')).join('') + '<button class="btn lien" data-act="asocat" data-t="' + t + '">Ajouter une catégorie</button>').join('') + '</div>' : '') +
+      (aPres() ? '<div class="bloc"><h3>Accès du bureau</h3>' + D.acces.map(x => aLigne(esc(x.nom), esc(x.fonction) + (x.viaPlanning ? (x.relie ? ' · même code que pour l\'appli JSP' : ' · ⚠️ compte introuvable dans l\'appli') : x.code ? '<br>Code <span class="code-mini">' + esc(x.code) + '</span>' : '<br>Pas encore de code'), '', x.viaPlanning ? '' : 'asoacces', ' data-v="' + esc(x.nom) + '"')).join('') + '</div>' : '');
+  }
+  const asoVueMoi = () => blocApparence() + '<div class="bloc"><h3>' + esc(AD().moi.nom) + '</h3><p class="petit">' + esc(AD().moi.fonction) + ' de l\'association. Ton code t\'est donné par Alexis.</p><div class="btns"><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div></div><p class="petit" style="text-align:center">Version ' + esc(CFG.VERSION || '') + ' · API association ' + esc(AD().version || '') + '</p>';
+
+  /* ---------- Fichiers ---------- */
+  const A_ACC = 'application/pdf,image/jpeg,image/png';
+  async function asoLireFichier(f) {
+    if (!f) return null;
+    if (/^image\//.test(f.type)) { const im = await new Promise((ok, ko) => { const u = URL.createObjectURL(f), i = new Image(); i.onload = () => { const k = Math.min(1, 1800 / Math.max(i.width, i.height)), c = document.createElement('canvas'); c.width = Math.round(i.width * k); c.height = Math.round(i.height * k); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(u); ok(c.toDataURL('image/jpeg', .8)); }; i.onerror = () => ko(new Error('Image illisible : essaie en JPG ou en PDF.')); i.src = u; }); return { mime: 'image/jpeg', b64: im.split(',')[1] }; }
+    if (f.type !== 'application/pdf') throw new Error('Choisis un PDF ou une photo.');
+    if (f.size > 8 * 1024 * 1024) throw new Error('Fichier trop lourd (8 Mo au maximum).');
+    return new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok({ mime: 'application/pdf', b64: r.result.split(',')[1] }); r.onerror = () => ko(new Error('Fichier illisible.')); r.readAsDataURL(f); });
+  }
+  let asoFic = null;
+  function asoMontrer(r) {
+    const o = Uint8Array.from(atob(r.b64), c => c.charCodeAt(0)), blob = new Blob([o], { type: r.mime }), nom = nomFichierSur(r.nom.replace(/\.(pdf|jpg|png)$/i, '')) + (r.mime === 'application/pdf' ? '.pdf' : r.mime === 'image/png' ? '.png' : '.jpg');
+    if (asoFic) URL.revokeObjectURL(asoFic.url); asoFic = { blob: blob, nom: nom, url: URL.createObjectURL(blob) };
+    ouvrirPanneau('<h2>' + esc(r.nom.replace(/\.pdf$/, '')) + '</h2>' + (/^image/.test(r.mime) ? '<img src="' + asoFic.url + '" alt="' + esc(r.nom) + '" style="width:100%;border-radius:10px;margin-top:10px">' : '<p class="petit">Document PDF prêt.</p>') + '<div class="btns"><a class="btn principal" style="text-align:center;text-decoration:none" href="' + asoFic.url + '" target="_blank" rel="noopener">Ouvrir</a><button class="btn contour" data-act="asopartager">Envoyer ou enregistrer</button></div>');
+  }
+  async function asoLire(action, x) {
+    if (asoOccupe) return; asoOccupe = true; toast('Préparation du document…');
+    try { const r = await appel(action, x, 'asso', 90000); if (r.ok) asoMontrer(r); else toast(r.erreur, true); } catch (e) { toast(e.message, true); } finally { asoOccupe = false; }
+  }
+  /** Envoi direct (avec fichier) : demande du réseau. La clé évite tout doublon si la réponse se perd. */
+  async function asoEnvoyer(action, x, cle) {
+    const r = await appel(action, Object.assign({ cle: cle }, x), 'asso', 120000);
+    if (r.ok) { aPoser(r.data); sauver(); }
+    return r;
+  }
+  function asoErreur(m) { const e = document.getElementById('asoErr'); if (e) { e.textContent = m; e.style.display = 'block'; e.scrollIntoView({ block: 'nearest' }); } else toast(m, true); }
+  const asoV = n => { const f = document.getElementById('fAso'), e = f && f.elements[n]; return !e ? '' : e.type === 'checkbox' ? e.checked : String(e.value).trim(); };
+  function asoNb(t, zero) { const s = String(t).replace(/[\s€]/g, '').replace(',', '.'); if (zero && s === '') return 0; return /^\d+(\.\d{1,2})?$/.test(s) && (zero || Number(s) > 0) ? Number(s) : null; }
+  const asoPan = (titre, champs, intro) => ouvrirPanneau('<h2>' + titre + '</h2>' + (intro ? '<p class="petit">' + intro + '</p>' : '') + '<form id="fAso" class="champs" onsubmit="return false" style="margin-top:12px">' + champs + '</form>');
+
+  function asoPanEcriture() {
+    const D = AD(), F = asoForm, dep = F.type === 'Dépense';
+    asoPan('Nouvelle écriture', '<div class="champ large">' + aPuces('asoType', [['Dépense', 'Dépense'], ['Recette', 'Recette']], F.type) + '</div>' +
+      aChamp('Montant', aMont('montant', F.montant), false) + aChamp('Date', '<input type="date" name="date" value="' + F.date + '" min="' + D.annee1 + '-01-01">', false) +
+      aChamp('Catégorie', '<select name="cat">' + options(D.categories.filter(c => c.type === F.type && c.active && c.nom !== 'Cotisations').map(c => c.nom), F.cat, '— Choisir —') + '</select>') +
+      aChamp('Libellé', '<input name="lib" maxlength="200" value="' + esc(F.lib) + '" placeholder="Fournisseur, objet">') +
+      aChamp('Mode de paiement', '<select name="mode">' + options(dep ? D.modesDep : D.modesRec, F.mode, '— Choisir —') + '</select>') +
+      aChamp('Justificatif, photo ou PDF', '<input type="file" name="fic" accept="' + A_ACC + '">') +
+      '<p class="petit champ large" style="margin:0">' + (dep ? 'Tu peux aussi l\'ajouter plus tard.' : 'Pour une cotisation, passe par Membres ▸ le JSP.') + '</p>' + aErr + aBoutons('asoecrok', 'Enregistrer'));
+  }
+  const asoGarderForm = () => { if (asoForm) ['montant', 'date', 'lib'].forEach(k => { asoForm[k] = asoV(k); }); };
+
+  /* ---------- Actions ---------- */
+  async function agirAsso(act, el) {
+    const D = AD(); if (!D) return;
+    const id = el.getAttribute('data-id'), v = el.getAttribute('data-v'), an = Number(el.getAttribute('data-a')), haut = () => { sauver(); rendre(); window.scrollTo(0, 0); };
+    const op = (a, x, lib) => { fermerPanneau(); ajouterOp(a, x, lib, 'asso'); };
+    switch (act) {
+      case 'asovue': fermerPanneau(); S.asoVue = v; S.asoOuvre = null; haut(); break;
+      case 'asoretour': S.asoOuvre = null; haut(); break;
+      case 'asojsp': S.asoOuvre = { m: 'jsp', id: id }; haut(); break;
+      case 'asobilan': asoAnnee = an; S.asoVue = 'comptes'; S.asoOuvre = { m: 'bilan' }; haut(); break;
+      case 'asofiltre': { const k = el.getAttribute('data-k'); if (k === 'asoType') { asoGarderForm(); asoForm.type = v; asoForm.cat = asoForm.mode = ''; asoPanEcriture(); break; } if (k === 'asoFiltre') asoFiltre = v; else asoEcrF = v; rendre(); break; }
+      case 'asodepart': asoPan('Solde de départ', aChamp('Solde du relevé bancaire au 31/12/' + (D.annee1 - 1), aMont('releve')) + aChamp('Chèques émis, pas encore débités', aMont('non')) + aChamp('Chèques et espèces reçus, pas encore déposés', aMont('dep')) + aErr + aBoutons('asodepartok', 'Enregistrer'), 'Laisse vide ce qui ne te concerne pas. Modifiable tant qu\'aucune écriture n\'est saisie.'); break;
+      case 'asodepartok': { const r = asoV('releve') === '' ? null : asoNb(asoV('releve'), true), n = asoNb(asoV('non'), true), d = asoNb(asoV('dep'), true); if (r == null) return asoErreur('Écris le solde du relevé.'); if (n == null || d == null) return asoErreur('Montant invalide.'); op('asso.depart', { x: { releve: r, nonDebite: n, aDeposer: d } }, 'Solde de départ : ' + eur(r)); break; }
+      case 'asopayer': { const s = aSaisonVue(), j = aCotis(s).l.find(x => x.id === id), reste = (cts(j.du) - cts(j.regle)) / 100;
+        if (!D.departSaisi) { toast('Saisis d\'abord le solde de départ (Comptes).', true); break; }
+        asoPan('Paiement de ' + esc(j.nom), aChamp('Montant', aMont('montant', reste), false) + aChamp('Date', '<input type="date" name="date" value="' + aDateDef() + '" min="' + D.annee1 + '-01-01">', false) + aChamp('Mode de paiement', '<select name="mode">' + options(D.modesRec, '', '— Choisir —') + '</select>') + '<p class="petit champ large" style="margin:0">Reste ' + eur(reste) + '. Baisse le montant pour un paiement en plusieurs fois. Un virement s\'enregistre une fois visible sur le relevé.</p>' + aErr + aBoutons('asopayerok', 'Enregistrer', ' data-id="' + esc(id) + '"')); break; }
+      case 'asopayerok': { const s = aSaisonVue(), j = aCotis(s).l.find(x => x.id === id), m = asoNb(asoV('montant')), mode = asoV('mode'), date = asoV('date');
+        if (m == null) return asoErreur('Montant invalide.'); if (cts(m) > cts(j.du) - cts(j.regle)) return asoErreur('Il ne reste que ' + eur((cts(j.du) - cts(j.regle)) / 100) + ' à régler.'); if (!date) return asoErreur('Choisis la date.'); if (!mode) return asoErreur('Choisis le mode de paiement.');
+        if (aAttente().some(o => o.donnees.x && o.donnees.x.jspId === id)) return asoErreur('Un paiement de ce JSP attend déjà d\'être envoyé.');
+        op('asso.ecriture', { x: { type: 'Recette', jspId: id, saison: s, montant: m, mode: mode, date: date } }, 'Cotisation ' + j.nom + ' : ' + eur(m)); break; }
+      case 'asoecrire': asoForm = { type: 'Dépense', montant: '', date: aDateDef(), cat: '', lib: '', mode: '', cle: uuid() }; asoPanEcriture(); break;
+      case 'asoecrok': {
+        const m = asoNb(asoV('montant')), x = { type: asoForm.type, montant: m, date: asoV('date'), cat: asoV('cat'), lib: asoV('lib'), mode: asoV('mode') };
+        if (m == null) return asoErreur('Montant invalide.'); if (!x.date) return asoErreur('Choisis la date.'); if (!x.cat) return asoErreur('Choisis une catégorie.'); if (!x.lib) return asoErreur('Écris un libellé.'); if (!x.mode) return asoErreur('Choisis le mode de paiement.');
+        const f = document.getElementById('fAso').elements.fic.files[0], lib = x.type + ' ' + x.lib + ' : ' + eur(m), cle = asoForm.cle;
+        if (!f) { op('asso.ecriture', { x: x }, lib); break; }
+        if (asoOccupe) break; asoOccupe = true; el.disabled = true; el.textContent = 'Envoi…';
+        try { const fic = await asoLireFichier(f); let r;
+          try { r = await asoEnvoyer('asso.ecriture', { x: x, fichier: fic }, cle); }
+          catch (e) { fermerPanneau(); S.outbox.push({ cle: cle, action: 'asso.ecriture', donnees: { x: x }, libelle: lib, module: 'asso', meta: null, cree: new Date().toISOString() }); sauver(); rendre(); toast('Pas de réseau : l\'écriture partira toute seule. Vérifie ensuite son justificatif.', true); break; }
+          if (!r.ok) { asoErreur(r.erreur); break; } fermerPanneau(); rendre(); toast(r.message);
+        } catch (e) { asoErreur(e.message); } finally { asoOccupe = false; el.disabled = false; el.textContent = 'Enregistrer'; } break; }
+      case 'asoecr': { const e = D.ecritures.find(x => x.id === id); if (!e) break; const corr = e.corrige || e.corrigeePar || e.type === 'Report';
+        ouvrirPanneau('<h2>' + esc(e.lib || e.cat) + '</h2><div class="detail"><dl><dt>Montant</dt><dd>' + eur(e.type === 'Dépense' ? -e.montant : e.montant) + '</dd><dt>Date</dt><dd>' + aDateC(e.date) + '</dd><dt>Catégorie</dt><dd>' + esc(e.cat) + '</dd><dt>Mode</dt><dd>' + esc(e.mode) + '</dd><dt>Banque</dt><dd>' + esc(e.banque) + (e.dateBanque ? ', le ' + aDateC(e.dateBanque) : '') + '</dd><dt>Saisie</dt><dd>' + esc(e.id) + ', par ' + esc(e.par) + '</dd>' + (e.corrigeePar ? '<dt>Corrigée par</dt><dd>' + e.corrigeePar + '</dd>' : '') + '</dl></div><div class="btns">' +
+          (e.justif ? '<button class="btn contour" data-act="asojustvoir" data-id="' + id + '">Voir le justificatif</button>' : aTres() && !corr ? '<label class="btn contour aso-fic">Ajouter un justificatif<input type="file" accept="' + A_ACC + '" data-act-change="asojust" data-id="' + id + '"></label>' : '') + (aTres() && !corr ? '<button class="btn danger" data-act="asocorriger" data-id="' + id + '">Corriger une erreur</button>' : '') + '</div>'); break; }
+      case 'asojustvoir': asoLire('asso.fichier', { ecriture: id }); break;
+      case 'asocorriger': asoPan('Corriger ' + id, aChamp('Raison', '<input name="motif" maxlength="150" placeholder="ex. montant saisi en double">') + aErr + aBoutons('asocorrigerok', 'Annuler cette écriture', ' data-id="' + id + '"'), 'Une écriture n\'est jamais effacée. L\'appli ajoute l\'écriture inverse, puis tu ressaisis la bonne si besoin.'); break;
+      case 'asocorrigerok': { const m = asoV('motif'); if (!m) return asoErreur('Écris la raison.'); op('asso.corriger', { id: id, motif: m }, 'Correction de ' + id); break; }
+      case 'asodeposer': asoPan('Dépôt à la banque', '<div class="champ large"><div class="lignes-p">' + aDeposer().map(e => '<label><input type="checkbox" name="dep" value="' + e.id + '" checked><span>' + eur(e.montant) + ' · ' + esc(e.mode) + ' · ' + esc(e.jsp || e.lib) + '</span></label>').join('') + '</div></div>' + aChamp('Date du dépôt', '<input type="date" name="date" value="' + aDateDef() + '">') + aErr + aBoutons('asodeposerok', 'Enregistrer le dépôt'), 'Décoche ce que tu n\'as pas déposé.'); break;
+      case 'asodeposerok': { const ids = [...document.querySelectorAll('#fAso input[name=dep]:checked')].map(x => x.value), d = asoV('date'); if (!ids.length) return asoErreur('Coche au moins une somme.'); if (!d) return asoErreur('Choisis la date.'); op('asso.deposer', { ids: ids, date: d }, 'Dépôt à la banque'); break; }
+      case 'asopointer': asoPan('Pointer un relevé bancaire', aChamp('Date du relevé', '<input type="date" name="date" value="' + aDateDef() + '">', false) + aChamp('Solde du relevé', '<input name="solde" inputmode="decimal" autocomplete="off" placeholder="0,00">', false) + aErr + aBoutons('asopointerok', 'Comparer'), 'L\'appli compare le relevé avec le solde des comptes à cette date.'); break;
+      case 'asopointerok': if (!asoV('date')) return asoErreur('Choisis la date.'); if (!/^[-−]?[\d\s]+([.,]\d{1,2})?$/.test(asoV('solde'))) return asoErreur('Solde invalide.'); op('asso.pointer', { date: asoV('date'), solde: asoV('solde') }, 'Pointage du relevé'); break;
+      case 'asoreprise': { const s = el.getAttribute('data-s'), C = aCotis(s);
+        asoPan('Déjà réglé avant ' + D.annee1, '<div class="champ large">' + C.l.map(j => { const r = D.reprises.find(x => x.jspId === j.id && x.saison === s); return '<label class="aso-rep"><span>' + esc(j.nom) + '<span class="petit"> ' + esc(j.niveau) + '</span></span><input name="rep" data-id="' + esc(j.id) + '" inputmode="decimal" placeholder="0" value="' + (r && r.montant ? String(r.montant).replace('.', ',') : '') + '"></label>'; }).join('') + '<button class="btn lien" type="button" data-act="asoreptout" data-m="' + C.du + '">Tout mettre à ' + eur(C.du) + '</button></div>' + aErr + aBoutons('asorepriseok', 'Enregistrer', ' data-s="' + s + '"'), 'Cet argent est déjà dans le solde de départ : il compte pour le JSP, pas dans les recettes ' + D.annee1 + '.'); break; }
+      case 'asorepriseok': { const l = [...document.querySelectorAll('#fAso input[name=rep]')].map(i => ({ jspId: i.dataset.id, montant: asoNb(i.value, true) })); if (l.some(x => x.montant == null)) return asoErreur('Un des montants est invalide.'); op('asso.reprise', { saison: el.getAttribute('data-s'), lignes: l }, 'Cotisations réglées avant ' + D.annee1); break; }
+      case 'asoreptout': document.querySelectorAll('#fAso input[name=rep]').forEach(i => { i.value = el.getAttribute('data-m').replace('.', ','); }); break;
+      case 'asomontant': { const s = el.getAttribute('data-s'); asoPan('Cotisation ' + s, aChamp('Montant par JSP', aMont('montant', D.saisons[s])) + aErr + aBoutons('asomontantok', 'Enregistrer', ' data-s="' + s + '"'), 'Le montant voté en assemblée générale.'); break; }
+      case 'asomontantok': { const m = asoNb(asoV('montant')); if (m == null) return asoErreur('Montant invalide.'); op('asso.saison', { saison: el.getAttribute('data-s'), montant: m }, 'Montant de la cotisation'); break; }
+      case 'asorelance': { const s = aSaisonVue(), l = aCotis(s).suivre;
+        ouvrirPanneau('<h2>Message de relance</h2><p class="petit">À envoyer famille par famille. Le message ne cite aucun autre JSP.</p>' + l.map(j => aLigne(esc(j.nom), 'Reste ' + eur((cts(j.du) - cts(j.regle)) / 100), '<span class="aso-f">Envoyer ›</span>', 'asorelancer', ' data-id="' + esc(j.id) + '"')).join('')); break; }
+      case 'asorelancer': { const s = aSaisonVue(), j = aCotis(s).l.find(x => x.id === id), r = (cts(j.du) - cts(j.regle)) / 100;
+        const t = 'Bonjour,\n\nSauf erreur de notre part, il reste ' + eur(r) + ' à régler pour la cotisation ' + s + ' de ' + j.nom + ' à l\'association des jeunes sapeurs-pompiers du Kochersberg.\n\nLe règlement est possible par chèque, espèces ou virement, en plusieurs fois si besoin. Si le paiement est déjà parti, ne tenez pas compte de ce message.\n\nMerci,\n' + D.moi.nom + ', trésorière';
+        if (navigator.share) { try { await navigator.share({ text: t }); } catch (e) { } } else copier(t); break; }
+      case 'asorecu': asoLire('asso.recu', { jspId: id, saison: aSaisonVue() }); break;
+      case 'asorapport': asoLire('asso.rapport', { annee: an }); break;
+      case 'asotransmettre': if (confirm('Mettre le rapport financier ' + an + ' dans le Dossier, visible par tout le bureau ?')) op('asso.transmettre', { annee: an }, 'Rapport financier ' + an + ' transmis'); break;
+      case 'asobudget': { const c = D.categories.filter(k => k.active), b = k => { const x = D.budgets.find(z => z.annee === an && z.type === k.type && z.cat === k.nom); return x && x.montant ? String(x.montant).replace('.', ',') : ''; };
+        asoPan('Budget ' + an, '<div class="champ large">' + ['Recette', 'Dépense'].map(t => '<h4 class="ev-h">' + t + 's</h4>' + c.filter(k => k.type === t).map(k => '<label class="aso-rep"><span>' + esc(k.nom) + '</span><input name="bud" data-t="' + t + '" data-c="' + esc(k.nom) + '" inputmode="decimal" placeholder="0" value="' + b(k) + '"></label>').join('')).join('') + '</div>' + aErr + aBoutons('asobudgetok', 'Enregistrer', ' data-a="' + an + '"')); break; }
+      case 'asobudgetok': { const l = [...document.querySelectorAll('#fAso input[name=bud]')].map(i => ({ type: i.dataset.t, cat: i.dataset.c, montant: asoNb(i.value, true) })); if (l.some(x => x.montant == null)) return asoErreur('Un des montants est invalide.'); op('asso.budget', { annee: an, lignes: l }, 'Budget ' + an); break; }
+      case 'asocloturer': if (confirm('Clôturer l\'exercice ' + an + ' ?\nPlus aucune écriture ne pourra être datée de ' + an + '. Cette action ne s\'annule pas depuis l\'appli.')) op('asso.cloturer', { annee: an }, 'Clôture de ' + an); break;
+      case 'asocat': { const t = el.getAttribute('data-t'), c = v ? D.categories.find(k => k.type === t && k.nom === v) : null;
+        asoPan(c ? 'Modifier la catégorie' : 'Nouvelle catégorie', aChamp('Nom', '<input name="nom" maxlength="40" value="' + esc(v || '') + '">') + (c ? '<div class="champ large cases"><label><input type="checkbox" name="active"' + (c.active ? ' checked' : '') + '> Proposée dans les nouvelles écritures</label></div>' : '') + aErr + aBoutons('asocatok', 'Enregistrer', ' data-t="' + t + '" data-v="' + esc(v || '') + '"')); break; }
+      case 'asocatok': { const n = asoV('nom'); if (!n) return asoErreur('Écris le nom.'); const x = { type: el.getAttribute('data-t'), nom: n }; if (v) { x.avant = v; x.active = asoV('active'); } op('asso.categorie', x, 'Catégorie ' + n); break; }
+      case 'asoeche': { const e = id ? D.echeances.find(x => x.id === id) : null;
+        asoPan(e ? 'Échéance' : 'Nouvelle échéance', aChamp('Quoi', '<input name="titre" maxlength="100" value="' + esc(e ? e.titre : '') + '">') + aChamp('Date', '<input type="date" name="date" value="' + (e ? e.date : '') + '">') + aChamp('Détail', '<input name="detail" maxlength="300" value="' + esc(e ? e.detail : '') + '">') + '<div class="champ large cases"><label><input type="checkbox" name="annuel"' + (e && e.annuel ? ' checked' : '') + '> Revient tous les ans</label></div>' + aErr + aBoutons('asoecheok', 'Enregistrer', id ? ' data-id="' + id + '"' : '') +
+          (e ? '<div class="champ large"><div class="btns"><button class="btn vert" type="button" data-act="asoechefaite" data-id="' + id + '">C\'est fait</button><button class="btn danger" type="button" data-act="asoechesuppr" data-id="' + id + '">Supprimer</button></div></div>' : '')); break; }
+      case 'asoecheok': if (!asoV('titre')) return asoErreur('Écris l\'échéance.'); if (!asoV('date')) return asoErreur('Choisis la date.'); op('asso.echeance', { x: { id: id || '', titre: asoV('titre'), date: asoV('date'), detail: asoV('detail'), annuel: asoV('annuel') } }, 'Échéance ' + asoV('titre')); break;
+      case 'asoechefaite': op('asso.echefaite', { id: id }, 'Échéance faite'); break;
+      case 'asoechesuppr': if (confirm('Supprimer cette échéance ?')) op('asso.echesuppr', { id: id }, 'Échéance supprimée'); break;
+      case 'asodocaj': asoForm = { cle: uuid() }; asoPan('Ajouter un document', aChamp('Type', '<select name="type">' + options(D.typesDoc.filter(t => !aSecr() || t !== 'Comptes d\'une année'), '', '— Choisir —') + '</select>') + aChamp('Titre', '<input name="titre" maxlength="100">') + aChamp('Fichier, photo ou PDF', '<input type="file" name="fic" accept="' + A_ACC + '">') + (aPres() ? '<div class="champ large cases"><label><input type="checkbox" name="financier"> Document financier, masqué à Virginie</label></div>' : '') + aErr + aBoutons('asodocok', 'Ajouter')); break;
+      case 'asodocok': { const f = document.getElementById('fAso').elements.fic.files[0], x = { type: asoV('type'), titre: asoV('titre'), financier: !!asoV('financier') }; if (!x.type) return asoErreur('Choisis le type.'); if (!x.titre) return asoErreur('Écris un titre.'); if (!f) return asoErreur('Choisis un fichier.');
+        if (asoOccupe) break; asoOccupe = true; el.disabled = true; el.textContent = 'Envoi…';
+        try { const r = await asoEnvoyer('asso.document', { x: x, fichier: await asoLireFichier(f) }, asoForm.cle); if (r.ok) { fermerPanneau(); rendre(); toast(r.message); } else asoErreur(r.erreur); } catch (e) { asoErreur(e.message + ' L\'ajout d\'un document demande du réseau.'); } finally { asoOccupe = false; el.disabled = false; el.textContent = 'Ajouter'; } break; }
+      case 'asodoc': { const d = D.documents.find(x => x.id === id); ouvrirPanneau('<h2>' + esc(d.titre) + '</h2><p class="petit">' + esc(d.type) + ' · ajouté le ' + aDateC(d.le) + ' par ' + esc(d.par) + '</p><div class="btns"><button class="btn principal" data-act="asodocvoir" data-id="' + id + '">Ouvrir</button>' + (aTres() ? '' : '<button class="btn danger" data-act="asodocret" data-id="' + id + '">Retirer</button>') + '</div>'); break; }
+      case 'asodocvoir': asoLire('asso.fichier', { doc: id }); break;
+      case 'asodocret': if (confirm('Retirer ce document de l\'appli ? Le fichier reste dans le Drive de l\'association.')) op('asso.docretirer', { id: id }, 'Document retiré'); break;
+      case 'asoacces': { const a = D.acces.find(x => x.nom === v), url = location.origin + location.pathname.replace(/index\.html$/, '');
+        ouvrirPanneau('<h2>' + esc(v) + '</h2><p class="petit">' + esc(a.fonction) + '. Ce code ouvre seulement l\'espace Asso.</p>' + (a.code ? '<div class="code-bloc"><div class="petit">Code personnel</div><div class="code">' + esc(a.code) + '</div></div>' : '') + '<div class="btns">' + (a.code ? '<button class="btn principal" data-act="asocodeenv" data-v="' + esc(v) + '">Envoyer le code</button>' : '') + '<button class="btn contour" data-act="asocode" data-v="' + esc(v) + '">' + (a.code ? 'Remplacer le code' : 'Créer le code') + '</button></div><p class="petit">Adresse : ' + esc(url) + '</p>'); break; }
+      case 'asocode': if (!D.acces.find(x => x.nom === v).code || confirm('L\'ancien code ne marchera plus. Continuer ?')) op('asso.code', { nom: v }, 'Code de ' + v); break;
+      case 'asocodeenv': { const a = D.acces.find(x => x.nom === v), t = 'Bonjour ' + v + ', voici ton code personnel pour l\'espace Asso de l\'appli JSP : ' + a.code + '\nAdresse : ' + location.origin + location.pathname.replace(/index\.html$/, ''); if (navigator.share) { try { await navigator.share({ text: t }); } catch (e) { } } else copier(t); break; }
+      case 'asopartager': { if (!asoFic) break; const f = new File([asoFic.blob], asoFic.nom, { type: asoFic.blob.type }); if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch (e) { } } else { const a = document.createElement('a'); a.href = asoFic.url; a.download = asoFic.nom; document.body.appendChild(a); a.click(); a.remove(); } break; }
+    }
+  }
+  async function agirChangeAsso(act, el) {
+    if (act === 'asosaison') { S.asoSaison = el.value; rendre(); }
+    if (act === 'asoannee') { asoAnnee = Number(el.value); rendre(); }
+    if (act === 'asojust') {
+      const f = el.files && el.files[0]; if (!f || asoOccupe) return; asoOccupe = true; toast('Envoi du justificatif…');
+      try { const r = await asoEnvoyer('asso.justificatif', { id: el.getAttribute('data-id'), fichier: await asoLireFichier(f) }, uuid()); if (r.ok) { fermerPanneau(); rendre(); } toast(r.ok ? r.message : r.erreur, !r.ok); } catch (e) { toast(e.message, true); } finally { asoOccupe = false; }
+    }
+  }
+
+  /* =====================================================================
+   * v1.21 — RÉUNIONS (encadrement dans Section ; assemblée et comité dans Asso) ET FEUILLE D'ÉMARGEMENT
+   *  S.dataR = réunions d'encadrement (encadrants) ; AD().reunions = réunions de l'association (bureau).
+   *  S.em = feuille ouverte sur cet appareil. Verrouillée, l'appareil ne garde ni code ni données : seulement la clé de cette feuille.
+   * ===================================================================== */
+  const RD = () => S.dataR || null;
+  const reuVisible = () => !!(apiOk('asso') && RD() && !apercuU);
+  const reuResp = () => !!((RD() && RD().moi.resp) || (AD() && aPres()));
+  const reuTrouver = id => ((RD() ? RD().liste : []).concat(AD() ? AD().reunions || [] : [])).find(x => x.id === id);
+  const reuLong = iso => { const d = dObj(iso); return ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'][d.getDay()] + ' ' + d.getDate() + (d.getDate() === 1 ? 'er' : '') + ' ' + MOIS[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); };
+  const reuMienne = d => RD() && d.uid === RD().moi.uid;
+  function aPoser(data) {
+    if (data.moi && data.moi.fonction) S.dataA = Object.assign({ version: S.dataA ? S.dataA.version : '' }, data); else delete S.dataA;
+    if (data.reu) S.dataR = data.reu; else delete S.dataR;
+    S.reuTest = !!data.test;
+  }
+
+  /* ---------- Entrée dans l'accueil de Section ---------- */
+  function reuCarte() {
+    if (!reuVisible()) return '';
+    const R = RD(), x = R.liste.find(k => k.id === R.prochaine), m = R.decisions.filter(d => !d.faite && reuMienne(d)), prop = R.moi.resp && x ? R.points.filter(p => p.rid === x.id && p.etat === 'Proposé').length : 0;
+    return '<button class="bloc aso-bloc" data-act="rxouvrir"><span class="bloc-tete"><b>Réunions d\'encadrement</b><span class="aso-f" aria-hidden="true">›</span></span><span class="petit">' + (x ? reuLong(x.date) + ' à ' + esc(x.heure) : 'Aucune réunion prévue') + (prop ? ' · ' + prop + ' point' + (prop > 1 ? 's' : '') + ' à trier' : '') + (m.length ? '<br>' + m.length + ' décision' + (m.length > 1 ? 's' : '') + ' à ta charge' : '') + '</span></button>';
+  }
+  function rendreReu() {
+    clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
+    const y = window.scrollY, o = S.reuO, x = o && RD().liste.find(k => k.id === o.id);
+    if (o && !x) S.reuO = null;
+    const c = !x ? reuVueListe() : o.m === 'seance' ? reuVueSeance(x) : o.m === 'feuille' ? reuVueFeuille(x) : reuVuePrep(x);
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Réunions d\'encadrement', moi().nom, basculeEnc(), 'rx') + '<button class="etat" id="etat" data-act="actualiser"></button></div><main' + (x && o.m === 'seance' ? ' class="large"' : '') + '>' + reuBandeaux() + c + '</main>' + reuNav();
+    window.scrollTo(0, y); majEtat(); majHaut();
+  }
+  const reuNav = () => '<nav class="nav"><button data-act="rxsection"><span class="ico">🏠</span>Accueil</button><button data-act="rxretour" class="actif"><span class="ico">🗓️</span>Réunions</button></nav>';
+  const reuBandeaux = () => (S.reuTest ? '<div class="alerte">🧪 <b>Mode test</b> : ces réunions sont des essais, elles seront effacées avant l\'utilisation réelle.</div>' : '') + reuAttente();
+  function reuAttente() {
+    const att = aAttente().filter(o => o.action !== 'reu.notes');
+    return (att.length ? '<div class="alerte">⏳ En attente d\'envoi, à ne pas ressaisir :<br>' + att.map(x => '• ' + esc(x.libelle)).join('<br>') + '</div>' : '') +
+      S.refus.map((r, i) => r.op.module === 'asso' ? '<div class="alerte rouge"><b>Refusé : ' + esc(r.libelle) + '</b><br>' + esc(r.erreur) + '<br><button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer ce message</button></div>' : '').join('') + emBandeau();
+  }
+  const emBandeau = () => S.em && !S.em.verrou ? '<div class="alerte">✍️ Feuille d\'émargement en pause : ' + esc(S.em.titre) + '.' + (S.em.file.length ? ' ' + S.em.file.length + ' signature(s) à envoyer.' : '') + '<br><button class="btn lien" data-act="rxreprendre">Reprendre et verrouiller</button></div>' : '';
+
+  /* ---------- Liste ---------- */
+  const R_ST = d => d.faite ? aBadge('valide', 'Fait') : d.pour < auj() ? aBadge('alerte-b', 'En retard') : aBadge('revoir', 'En cours');
+  const reuLigneDec = d => aLigne(esc(d.quoi), esc(d.qui) + ' · pour le ' + aDateC(d.pour), R_ST(d), reuMienne(d) || RD().moi.resp ? 'rxdec' : '', ' data-id="' + d.id + '"');
+  function reuVueListe() {
+    const R = RD(), x = R.liste.find(k => k.id === R.prochaine), p = R.liste.filter(k => k.id !== R.prochaine), dec = R.decisions.filter(d => !d.faite).sort((a, b) => a.pour.localeCompare(b.pour));
+    const np = x ? R.points.filter(k => k.rid === x.id && k.etat !== 'Reporté').length : 0;
+    return (x ? '<div class="bloc"><div class="petit">Prochaine réunion</div><div class="aso-gros" style="font-size:22px">' + reuLong(x.date) + '</div><div class="petit">' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + ' · ' + np + ' point' + (np > 1 ? 's' : '') + '</div><div class="btns"><button class="btn principal" data-act="rxvoir" data-m="prep" data-id="' + x.id + '">' + (R.moi.resp ? 'Préparer la réunion' : 'Voir l\'ordre du jour') + '</button><button class="btn contour" data-act="rxpoint" data-id="' + x.id + '">Proposer un point</button></div></div>' : '') +
+      '<div class="bloc"><h3>Décisions à suivre</h3>' + (dec.map(reuLigneDec).join('') || '<p class="petit">Aucune décision en cours.</p>') + '</div>' +
+      '<div class="bloc"><h3>Autres réunions</h3>' + (p.map(k => aLigne(reuLong(k.date), k.statut === 'Terminée' ? 'Terminée' : 'Prévue à ' + esc(k.heure), k.aPdfC ? aBadge('valide', 'Compte rendu') : k.statut === 'Prévue' && k.date < auj() ? aBadge('revoir', 'À terminer') : '', 'rxvoir', ' data-m="' + (k.statut === 'Terminée' ? 'seance' : 'prep') + '" data-id="' + k.id + '"')).join('') || '<p class="petit">Les comptes rendus apparaîtront ici.</p>') + (R.moi.resp ? '<div class="btns"><button class="btn contour" data-act="rxcreer" data-t="enc">Ajouter une réunion exceptionnelle</button></div>' : '') + '</div>';
+  }
+  const reuRetour = '<button class="btn lien" data-act="rxretour">‹ Réunions</button>';
+
+  /* ---------- Ordre du jour ---------- */
+  function reuPoints(x, rub) { return RD().points.filter(p => p.rid === x.id && p.rub === rub && (p.etat === 'Retenu' || (!RD().moi.resp && p.etat === 'Proposé'))); }
+  const reuPt = p => aLigne(esc(p.titre), esc(p.par) + (p.prive ? ' · 🔒 visible par toi et Alexis' : '') + (p.etat === 'Proposé' ? ' · proposé' : '') + (p.detail ? '<br>' + esc(p.detail) : ''), '', RD().moi.resp || p.uid === RD().moi.uid ? 'rxpt' : '', ' data-id="' + p.id + '"');
+  function reuCours() {
+    const C = RD().cours; if (!C) return '';
+    const L = C.cours.map(c => [c.date, aLigne(aDateC(c.date) + ' · ' + esc(c.niveau), esc(c.theme) + '<br>' + (c.leader ? 'Leader : ' + esc(c.leader) : 'Aucun leader'), c.leader ? (c.statut === 'Validé' ? aBadge('valide', 'Prêt') : aBadge('revoir', esc(c.statut || 'À valider'))) : aBadge('alerte-b', 'À pourvoir'))]).concat(C.vides.map(d => [d, aLigne(aDateC(d), 'Aucun cours au planning', aBadge('brouillon', 'Libre'))]));
+    return L.sort((a, b) => a[0].localeCompare(b[0])).map(z => z[1]).join('');
+  }
+  const reuTitreRub = i => (i + 1) + '. ' + (i === 3 && RD().cours ? 'Cours de ' + RD().cours.nom : RD().rubriques[i]);
+  function reuVuePrep(x) {
+    const R = RD(), resp = R.moi.resp, prop = R.points.filter(p => p.rid === x.id && p.etat === 'Proposé'), rep = R.points.filter(p => p.rid === x.id && p.etat === 'Reporté');
+    const dec = R.decisions.filter(d => !d.faite && d.rid !== x.id);
+    return reuRetour + '<div class="bloc"><div class="aso-gros" style="font-size:22px">' + reuLong(x.date) + '</div><div class="petit">' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + (x.odj ? ' · ordre du jour envoyé le ' + aDateC(x.odj) : '') + '</div>' + (resp ? '<div class="btns-l"><button class="btn lien" data-act="rxmodif" data-id="' + x.id + '">Changer la date</button><button class="btn lien" data-act="rxannul" data-id="' + x.id + '">Annuler la réunion</button></div>' : '') + '</div>' +
+      (resp && prop.length ? '<div class="bloc"><h3>Points proposés (' + prop.length + ')</h3>' + prop.map(p => '<div class="rx-prop"><b>' + esc(p.titre) + '</b><span class="petit">' + esc(p.par) + ' · ' + esc(R.rubriques[p.rub]) + (p.prive ? ' · 🔒 privé' : '') + (p.detail ? '<br>' + esc(p.detail) : '') + '</span><div class="btns"><button class="btn principal" data-act="rxetat" data-e="Retenu" data-id="' + p.id + '">Ajouter</button><button class="btn contour" data-act="rxetat" data-e="Reporté" data-id="' + p.id + '">Reporter</button></div></div>').join('') + '</div>' : '') +
+      R.rubriques.map((t, i) => { const pts = reuPoints(x, i), c = (i === 0 ? dec.map(reuLigneDec).join('') : '') + (i === 3 && x.id === R.prochaine ? reuCours() : '') + pts.map(reuPt).join(''); return '<div class="bloc"><h3>' + reuTitreRub(i) + '</h3>' + (c || '<p class="petit">' + (i === 4 ? 'Tour de table en fin de réunion.' : 'Aucun point pour le moment.') + '</p>') + '</div>'; }).join('') +
+      (rep.length ? '<div class="bloc"><h3>Reportés à la réunion suivante</h3>' + rep.map(reuPt).join('') + '</div>' : '') +
+      '<div class="btns"><button class="btn contour" data-act="rxpoint" data-id="' + x.id + '">' + (resp ? 'Ajouter un point' : 'Proposer un point') + '</button>' + (resp ? '<button class="btn contour" data-act="rxodj" data-id="' + x.id + '">Envoyer l\'ordre du jour</button><button class="btn contour" data-act="rxvoir" data-m="feuille" data-id="' + x.id + '">Feuille d\'émargement</button><button class="btn principal" data-act="rxvoir" data-m="seance" data-id="' + x.id + '">Démarrer la réunion</button>' : '') + '</div>';
+  }
+
+  /* ---------- Pendant la réunion, puis compte rendu ---------- */
+  const reuNotes = x => Object.assign({}, x.notes, S.reuNotes && S.reuNotes[x.id]); // l'appareil ne garde que les rubriques modifiées ici, pas encore arrivées dans le Sheet
+  function reuVueSeance(x) {
+    const R = RD(), resp = R.moi.resp, fin = x.statut === 'Terminée', n = reuNotes(x), pres = (x.signes || []).filter(s => s.cat === 'enc').length || x.nb || 0;
+    return reuRetour + '<div class="bloc"><div class="aso-gros" style="font-size:22px">' + reuLong(x.date) + '</div><div class="petit">' + (pres ? pres + ' présent' + (pres > 1 ? 's' : '') + ', d\'après la feuille d\'émargement' : 'Personne n\'a encore signé la feuille') + '</div><div class="btns">' + (x.aPdfC ? '<button class="btn principal" data-act="rxpdf" data-q="cr" data-id="' + x.id + '">Compte rendu PDF</button>' : '') + (resp ? '<button class="btn contour" data-act="rxvoir" data-m="feuille" data-id="' + x.id + '">Feuille d\'émargement</button>' : '') + '</div></div>' +
+      R.rubriques.map((t, i) => { const pts = reuPoints(x, i), dec = R.decisions.filter(d => d.rid === x.id && d.rub === i), av = i === 0 && !fin ? R.decisions.filter(d => !d.faite && d.rid !== x.id) : [];
+        return '<div class="bloc rx-rub"><h3>' + (fin && i === 3 ? '4. Cours à venir' : reuTitreRub(i)) + '</h3><div>' + av.map(reuLigneDec).join('') + (i === 3 && !fin && x.id === R.prochaine ? reuCours() : '') + pts.map(reuPt).join('') + (dec.length ? '<h4 class="ev-h">Décisions</h4>' + dec.map(reuLigneDec).join('') : '') + (resp ? '<button class="btn lien" data-act="rxdecnv" data-r="' + i + '" data-id="' + x.id + '">＋ Noter une décision</button>' : '') + '</div><div>' +
+          (resp ? '<div class="champ" style="margin-top:10px"><label for="rxn' + i + '">Ce qu\'on a dit</label><textarea id="rxn' + i + '" data-rxn="' + i + '" data-id="' + x.id + '" maxlength="4000" placeholder="Quelques lignes suffisent">' + esc(n[i] || '') + '</textarea></div>' : '<p>' + (n[i] ? esc(n[i]).replace(/\n/g, '<br>') : '<span class="petit">Rien à signaler.</span>') + '</p>') +
+          '</div></div>'; }).join('') +
+      (resp ? '<div class="btns"><button class="btn principal" data-act="rxfin" data-id="' + x.id + '">' + (fin ? 'Mettre à jour le compte rendu' : 'Terminer et faire le compte rendu') + '</button></div><p class="petit">Tes notes s\'enregistrent toutes seules et suivent sur tes autres appareils. Ne cite pas un JSP pour un sujet personnel : tous les encadrants lisent le compte rendu.</p>' : '');
+  }
+  let rxMin = null;
+  function reuSaisie(el) { // frappe dans une note : gardée tout de suite sur l'appareil, envoyée après une pause
+    const id = el.dataset.id; S.reuNotes = S.reuNotes || {}; S.reuNotes[id] = S.reuNotes[id] || {}; S.reuNotes[id][el.dataset.rxn] = el.value; S.reuSale = id; sauverBientot();
+    clearTimeout(rxMin); rxMin = setTimeout(() => reuEnvoyerNotes(id), 2000);
+  }
+  function reuEnvoyerNotes(id) {
+    clearTimeout(rxMin); if (!S.reuNotes || !S.reuNotes[id] || !S.code) return; if (S.reuSale === id) delete S.reuSale;
+    S.outbox = S.outbox.filter((o, i) => !(o.action === 'reu.notes' && o.donnees.id === id && !(i === 0 && enCours)));
+    S.outbox.push({ cle: uuid(), action: 'reu.notes', donnees: { id: id, notes: Object.assign({}, S.reuNotes[id]) }, libelle: 'Notes de réunion', module: 'asso', meta: null, cree: new Date().toISOString() });
+    sauver(); majEtat(); traiterFile();
+  }
+
+  /** Notes bien arrivées dans le Sheet et rien de plus récent : la copie de l'appareil n'est plus utile. */
+  function reuNotesRecues(op) { if (/^reu\.(notes|terminer)$/.test(op.action) && S.reuNotes && S.reuSale !== op.donnees.id && !S.outbox.some(o => o !== op && o.action === 'reu.notes' && o.donnees.id === op.donnees.id)) delete S.reuNotes[op.donnees.id]; }
+  /** Écran d'une réunion ouvert : on relit les réunions toutes les 12 s, pour suivre ce qui est écrit sur le PC, la tablette ou le téléphone. */
+  let reuLit = false;
+  async function reuSuivre() {
+    const vu = (S.espaceEnc === 'reu' && S.dataR) || ((S.espaceEnc === 'asso' || S.mode === 'asso') && S.dataA && S.asoVue === 'reunions');
+    if (reuLit || !vu || !S.code || S.em && S.em.verrou || apercuU || enCours || S.outbox.length || S.reuSale || document.visibilityState !== 'visible' || !navigator.onLine) return;
+    reuLit = true; const code = S.code;
+    try {
+      const r = await appel('reu.sync', null, 'asso');
+      if (!r.ok || S.code !== code || S.outbox.length || S.reuSale || S.em && S.em.verrou) return;
+      const av = JSON.stringify([S.dataR || null, S.dataA ? S.dataA.reunions || null : null]);
+      if (r.reu) S.dataR = r.reu; if (S.dataA && r.reunions) S.dataA.reunions = r.reunions;
+      if (JSON.stringify([S.dataR || null, S.dataA ? S.dataA.reunions || null : null]) !== av) { sauver(); rendreFond(); }
+    } catch (e) { } finally { reuLit = false; }
+  }
+  setInterval(reuSuivre, 12000);
+  setTimeout(() => { if (S.reuSale) reuEnvoyerNotes(S.reuSale); }, 6000);
+
+  /* ---------- Réunions de l'association (onglet de l'espace Asso) ---------- */
+  function asoVueReunions() {
+    const o = S.asoOuvre, L = AD().reunions || []; if (o && o.m === 'feuille') { const x = L.find(k => k.id === o.id); if (x) return reuVueFeuille(x); S.asoOuvre = null; }
+    return emBandeau() + '<div class="bloc"><h3>Assemblées et comités</h3>' + (L.map(x => aLigne(esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Comité')), reuLong(x.date) + ' à ' + esc(x.heure), reuBadgeF(x), 'rxvoir', ' data-m="feuille" data-id="' + x.id + '"')).join('') || '<p class="petit">Aucune réunion.</p>') + (aPres() ? '<div class="btns"><button class="btn contour" data-act="rxcreer" data-t="ag">Nouvelle réunion</button></div>' : '') + '</div><p class="petit">Convocations, votes et procès-verbaux arriveront avec les statuts.</p>';
+  }
+  const reuBadgeF = x => x.feuille === 'Close' ? aBadge('valide', 'Signée') : x.feuille === 'Attente secrétaire' ? aBadge('revoir', 'À signer') : x.feuille === 'Ouverte' ? aBadge('attente', 'Ouverte') : '';
+
+  /* ---------- Feuille d'une réunion ---------- */
+  function reuVueFeuille(x) {
+    const s = x.signes || [], resp = reuResp(), n = c => s.filter(k => k.cat === c).length, att = x.feuille === 'Attente secrétaire', clos = x.feuille === 'Close', enc = x.type === 'enc';
+    const L = { enc: enc ? 'Encadrants' : x.type === 'ag' ? 'Membres votants' : 'Comité', jsp: 'JSP', inv: 'Invités' };
+    return (enc ? '<button class="btn lien" data-act="rxvoir" data-m="' + (x.statut === 'Terminée' ? 'seance' : 'prep') + '" data-id="' + x.id + '">‹ La réunion</button>' : '<button class="btn lien" data-act="asoretour">‹ Réunions</button>') +
+      '<div class="bloc"><div class="bloc-tete"><h3>Feuille d\'émargement</h3>' + reuBadgeF(x) + '</div><div>' + esc(x.nom) + '</div><div class="petit">' + (enc ? 'Encadrants uniquement' : x.type === 'ag' ? 'Encadrants, comité, JSP et invités' : 'Comité et invités') + '</div>' +
+      (clos ? '<p>Signée par ' + (enc ? 'le responsable de la section' : 'le président') + ' et ' + esc(x.second) + '. Elle ne se modifie plus.</p><div class="btns"><button class="btn principal" data-act="rxpdf" data-q="feuille" data-id="' + x.id + '">Ouvrir le PDF</button></div>' :
+        att ? '<p>' + (AD() && aSecr() ? 'Il manque ta signature.' : 'Il manque la signature de ' + esc(x.second) + '.') + '</p>' + (AD() && aSecr() ? '<div class="btns"><button class="btn principal" data-act="rxsigner2" data-id="' + x.id + '">Signer la feuille</button></div>' : '') :
+          resp ? '<p class="petit">La tablette se verrouille sur la feuille et ton compte y est fermé. Pour en sortir : le cadenas, puis ton code.</p><div class="btns"><button class="btn principal" data-act="rxverrou" data-id="' + x.id + '">Verrouiller et présenter</button>' + (s.length ? '<button class="btn contour" data-act="rxclore" data-id="' + x.id + '">Clore et signer</button>' : '') + '</div>' + (!enc ? '<div class="btns-l"><button class="btn lien" data-act="rxmodif" data-id="' + x.id + '">Modifier la réunion</button>' + (s.length ? '' : '<button class="btn lien" data-act="rxannul" data-id="' + x.id + '">Annuler la réunion</button>') + '</div>' : '') : '<p class="petit">La feuille n\'est pas encore close.</p>') + '</div>' +
+      (resp && s.length ? ['enc', 'jsp', 'inv'].filter(n).map(c => '<div class="bloc"><h3>' + L[c] + ' (' + n(c) + ')</h3>' + s.filter(k => k.cat === c).map(k => aLigne(esc(k.nom), esc(k.qual) + ' · signé à ' + k.h, '', x.feuille === 'Ouverte' ? 'rxsig' : '', ' data-id="' + k.id + '" data-v="' + esc(k.nom) + '"')).join('') + '</div>').join('') : '');
+  }
+
+  /* ---------- Cadre de signature ---------- */
+  const emCadre = (id, lib) => '<div class="em-cadre"><canvas id="' + id + '" width="900" height="330" role="img" aria-label="' + lib + '"></canvas></div>';
+  function emBrancher(id) {
+    const c = document.getElementById(id); if (!c) return null; const g = c.getContext('2d'); let t = null; c.longueur = 0;
+    g.lineWidth = 5; g.lineCap = g.lineJoin = 'round'; g.strokeStyle = '#111827';
+    const pt = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * c.width, (e.clientY - r.top) / r.height * c.height]; };
+    c.addEventListener('pointerdown', e => { e.preventDefault(); try { c.setPointerCapture(e.pointerId); } catch (x) { } t = pt(e); g.beginPath(); g.arc(t[0], t[1], 2.5, 0, 7); g.fillStyle = '#111827'; g.fill(); });
+    c.addEventListener('pointermove', e => { if (!t) return; e.preventDefault(); const p = pt(e); g.beginPath(); g.moveTo(t[0], t[1]); g.lineTo(p[0], p[1]); g.stroke(); c.longueur += Math.hypot(p[0] - t[0], p[1] - t[1]); t = p; });
+    ['pointerup', 'pointercancel'].forEach(k => c.addEventListener(k, () => { t = null; }));
+    return c;
+  }
+  const emEffacer = id => { const c = document.getElementById(id); if (c) { c.getContext('2d').clearRect(0, 0, c.width, c.height); c.longueur = 0; } };
+  /** Image légère de la signature, ou '' si le cadre est (presque) vide. */
+  function emImage(id) {
+    const c = document.getElementById(id); if (!c || c.longueur < 60) return '';
+    const o = document.createElement('canvas'); o.width = 360; o.height = 132; const g = o.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 360, 132); g.drawImage(c, 0, 0, 360, 132); return o.toDataURL('image/png');
+  }
+
+  /* ---------- Tablette verrouillée ---------- */
+  let emU = { e: 'liste', g: 0 }, emCode = '', emBloque = 0, emRates = 0, emEnvoi = false;
+  function emPreparer(F) {
+    const anc = S.em && S.em.rid === F.rid ? S.em : null, signes = {}, inv = [];
+    F.signes.forEach(s => { if (s.cat === 'inv') inv.push({ nom: s.nom, qual: s.qual, h: s.h }); else signes[s.cat + ':' + s.pid] = s.h; });
+    const file = anc ? anc.file : []; file.forEach(s => { if (s.cat === 'inv') inv.push({ nom: s.nom, qual: s.qual, h: s.h }); else signes[s.cat + ':' + s.pid] = s.h; });
+    return { jeton: F.jeton, rid: F.rid, type: F.inv ? 'asso' : 'enc', titre: F.titre, sous: F.sous, inv: F.inv, groupes: F.groupes, signes: signes, invites: inv, file: file, refus: anc ? anc.refus || [] : [], verrou: true };
+  }
+  async function emVerrouiller(id) {
+    const soiree = S.soiree && S.soiree.onglets && S.soiree.onglets.some(o => !o.archive);
+    if (S.reuSale) reuEnvoyerNotes(S.reuSale);
+    for (let i = 0; i < 40 && (S.outbox.length || enCours) && navigator.onLine; i++) await new Promise(ok => setTimeout(ok, 300));
+    if (S.outbox.length) return toast('Des envois sont encore en attente. Attends qu\'ils soient partis avant de verrouiller.', true);
+    if (soiree) return toast('Une soirée est en cours de saisie sur cet appareil : archive-la d\'abord, sinon elle serait perdue.', true);
+    if (S.em && S.em.file.length && S.em.rid !== id) return toast('Des signatures d\'une autre feuille ne sont pas encore parties.', true);
+    if (asoOccupe) return; asoOccupe = true; toast('Ouverture de la feuille…');
+    try {
+      const r = await appel('emarge.ouvrir', { cle: uuid(), id: id }, 'asso'); if (!r.ok) return toast(r.erreur, true);
+      const em = emPreparer(r.feuille);
+      S = { outbox: [], refus: [], filtres: S.filtres, em: em }; // plus aucun code ni aucune donnée sur l'appareil
+      clearTimeout(rxMin); emU = { e: 'liste', g: 0 }; emCode = ''; fermerPanneau(); sauver(); rendre(); window.scrollTo(0, 0);
+      try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen().catch(() => { }); } catch (e) { }
+    } catch (e) { toast(e.message + ' Il faut du réseau pour ouvrir la feuille.', true); } finally { asoOccupe = false; }
+  }
+  async function emEnvoyer() {
+    if (emEnvoi || !S.em || !S.em.file.length || !navigator.onLine) return; emEnvoi = true;
+    try {
+      while (S.em && S.em.file.length) {
+        const s = S.em.file[0], r = await appel('emarge.signer', { jeton: S.em.jeton, sid: s.sid, cat: s.cat, pid: s.pid, nom: s.nom, qual: s.qual, png: s.png, t: s.t }, 'asso');
+        if (!r.ok && /occupé/i.test(r.erreur || '')) break;
+        S.em.file.shift(); if (!r.ok) S.em.refus.push(s.nom + ' : ' + r.erreur); sauver();
+      }
+    } catch (e) { } finally { emEnvoi = false; const p = document.getElementById('emPied'); if (p) p.innerHTML = emPied(); }
+  }
+  setInterval(() => { if (S.em && S.em.file.length) emEnvoyer(); }, 15000);
+  window.addEventListener('online', () => emEnvoyer());
+  function emPied() {
+    const E = S.em, t = E.groupes.map(g => g.l.filter(p => E.signes[g.cat + ':' + p.id]).length + ' sur ' + g.l.length + ' (' + g.lib.toLowerCase().replace('jsp', 'JSP') + ')'); if (E.inv) t.push(E.invites.length + ' invité' + (E.invites.length > 1 ? 's' : ''));
+    return 'Ont signé : ' + t.join(', ') + '.' + (E.file.length ? ' ⏳ ' + E.file.length + ' signature(s) gardée(s) ici, envoi au retour du réseau.' : '') + (E.refus.length ? '<br>⚠️ À voir avec le responsable : ' + E.refus.map(esc).join(' ; ') : '');
+  }
+  function rendreEm() {
+    const E = S.em, U = emU; let c = '';
+    if (U.e === 'liste') {
+      const G = E.groupes.concat(E.inv ? [{ cat: 'inv', lib: 'Invités', l: [] }] : []), g = G[U.g] || G[0];
+      const b = (nom, det, h, act, extra) => '<button class="em-nom' + (h ? ' ok' : '') + '" data-act="' + act + '"' + (extra || '') + (h ? ' disabled' : '') + '><span><b>' + esc(nom) + '</b>' + (det ? '<small>' + esc(det) + '</small>' : '') + '</span><i>' + (h ? 'Signé à ' + h : act === 'rxemajout' ? '＋' : 'Signer') + '</i></button>';
+      c = '<div class="em-tete"><h2>Touche ton nom pour signer</h2>' + (G.length > 1 ? '<div class="filtres" role="group">' + G.map((k, i) => '<button class="puce' + (k === g ? ' actif' : '') + '" aria-pressed="' + (k === g) + '" data-act="rxemg" data-i="' + i + '">' + esc(k.lib) + '</button>').join('') + '</div>' : '') + '</div><div class="em-grille">' +
+        (g.cat === 'inv' ? E.invites.map(p => b(p.nom, p.qual, p.h, 'rx')).join('') + b('Ajouter mon nom', 'Parent, élu, pompier…', '', 'rxemajout') : g.l.map(p => b(p.nom, p.qual === 'Encadrant' || p.qual === 'JSP' ? '' : p.qual, E.signes[g.cat + ':' + p.id], 'rxemnom', ' data-c="' + g.cat + '" data-id="' + esc(p.id) + '"')).join('')) + '</div><p class="petit" id="emPied">' + emPied() + '</p>';
+    } else if (U.e === 'invite') {
+      c = '<form id="fAso" class="bloc em-carte champs" onsubmit="return false"><h2 class="champ large" style="margin:0">Je suis invité</h2>' + aChamp('Prénom', '<input name="prenom" maxlength="40" autocomplete="off">', false) + aChamp('Nom', '<input name="nom" maxlength="40" autocomplete="off">', false) + aChamp('Qualité', '<select name="qual" data-act-change="rxqual">' + options(['Parent', 'Élu', 'Sapeur-pompier', 'Autre'], '', '— Choisir —') + '</select>') + '<div class="champ large" id="rxAutre" hidden><label>Précise ta qualité</label><input name="autre" maxlength="60" autocomplete="off"></div>' + aErr + '<div class="champ large"><div class="btns"><button type="button" class="btn contour" data-act="rxemliste">Annuler</button><button type="button" class="btn principal" data-act="rxeminvok">Continuer et signer</button></div></div></form>';
+    } else if (U.e === 'signer') {
+      c = '<div class="em-signer"><h2>' + esc(U.p.nom) + (U.p.cat === 'inv' ? ', ' + esc(U.p.qual.toLowerCase()) : '') + '</h2><p>Signe avec le doigt dans le cadre. Tu confirmes ta présence à cette réunion.</p>' + emCadre('emC', 'Cadre de signature') + '<div class="btns"><button class="btn contour" data-act="rxemliste">Ce n\'est pas moi</button><button class="btn contour" data-act="rxemvider">Recommencer</button><button class="btn principal" data-act="rxemok">Valider ma signature</button></div></div>';
+    } else if (U.e === 'code') {
+      c = '<form id="fAso" class="bloc em-carte" onsubmit="return false"><h2 style="margin:0 0 10px">Réservé au responsable</h2>' + aChamp('Code personnel', '<input name="code" type="password" autocomplete="off" autocapitalize="characters">') + '<p class="petit">Il faut du réseau pour vérifier le code.</p>' + aErr + '<div class="btns"><button type="button" class="btn contour" data-act="rxemliste">Revenir à la feuille</button><button type="button" class="btn principal" data-act="rxemcode">Déverrouiller</button></div></form>';
+    } else {
+      c = '<div class="bloc em-carte"><h2 style="margin:0 0 6px">Tablette déverrouillée</h2><p class="petit">' + emPied() + '</p><div class="btns" style="display:grid"><button class="btn principal" data-act="rxemsortir" data-m="clore">Terminer et signer à deux</button><button class="btn contour" data-act="rxemsortir" data-m="pause">Utiliser l\'appli, la feuille reste en pause</button><button class="btn contour" data-act="rxemliste">Reverrouiller sur la feuille</button></div></div>';
+    }
+    app.innerHTML = '<div class="em"><header class="em-haut"><div><h1>' + esc(E.titre) + ' : feuille d\'émargement</h1><div>' + esc(Maj(E.sous)) + '</div></div>' + (U.e === 'liste' ? '<button data-act="rxemcad" aria-label="Déverrouiller, réservé au responsable">🔒</button>' : '') + '</header><main class="em-corps">' + c + '</main></div>';
+    if (U.e === 'signer') emBrancher('emC'); if (U.e === 'code') { const i = document.querySelector('#fAso input'); if (i) i.focus(); }
+  }
+
+  /* ---------- Clôture : deux signatures ---------- */
+  function reuPanClore(x) {
+    const l = (x.signes || []).filter(s => s.cat === 'enc' && !(RD() && s.pid === RD().moi.uid)), asso = x.type !== 'enc', sec = asso && AD() ? AD().membres.comite.find(c => c.fonction === 'Secrétaire') : null;
+    ouvrirPanneau('<h2>Clore la feuille</h2><p class="petit">Après la clôture, plus aucune signature ne peut être ajoutée ou retirée.</p><form id="fAso" class="champs" onsubmit="return false" style="margin-top:12px"><div class="champ large"><div class="bloc-tete"><b>' + esc((RD() ? moi().nom : AD().moi.nom)) + ', ' + (asso ? 'président' : 'responsable de la section') + '</b><button type="button" class="btn lien" data-act="rxvider" data-v="emP">Recommencer</button></div>' + emCadre('emP', 'Ta signature') + '</div>' +
+      aChamp('Qui signe avec toi ?', '<select name="second" data-act-change="rxsecond">' + (sec ? '<option value="SEC">' + esc(sec.nom) + ', secrétaire</option>' : '<option value="">— Choisir une personne présente —</option>') + l.filter(s => !(sec && s.nom === sec.nom)).map(s => '<option value="' + esc(s.id) + '">' + esc(s.nom) + (asso ? ', secrétaire de séance' : '') + '</option>').join('') + '</select>') +
+      (sec ? '<div class="champ large cases" id="rxTard"><label><input type="checkbox" name="tard" data-act-change="rxtard"> ' + esc(sec.nom) + ' signera plus tard avec son code</label></div>' : '') +
+      '<div class="champ large" id="rxS2"><div class="bloc-tete"><b>Seconde signature</b><button type="button" class="btn lien" data-act="rxvider" data-v="emS">Recommencer</button></div>' + emCadre('emS', 'Seconde signature') + '</div>' + aErr + aBoutons('rxcloreok', 'Clore et archiver', ' data-id="' + x.id + '"') + '</form>');
+    emBrancher('emP'); emBrancher('emS');
+  }
+  async function reuDirect(el, action, x, lib) { // envoi direct, avec réseau
+    if (asoOccupe) return null; asoOccupe = true; const t = el.textContent; el.disabled = true; el.textContent = lib || 'Envoi…';
+    x.cle = el.dataset.cle = el.dataset.cle || uuid();
+    try { const r = await asoEnvoyer(action, x, x.cle); if (!r.ok) { delete el.dataset.cle; asoErreur(r.erreur); return null; } return r; }
+    catch (e) { asoErreur(e.message + ' Rien n\'est perdu : réessaie avec du réseau.'); return null; } finally { asoOccupe = false; el.disabled = false; el.textContent = t; }
+  }
+  const rxFin = n => { const d = new Date(), y = d.getFullYear(), m = d.getMonth(); if (n === 'mardi') { do d.setDate(d.getDate() + 1); while (d.getDay() !== 2); } else return y + '-' + pad(m + 1) + '-' + pad(new Date(y, m + 1, 0).getDate()); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+  const rxPanReunion = (x, t) => asoPan(x ? 'Modifier la réunion' : 'Nouvelle réunion', (!x && t !== 'enc' ? aChamp('Type', '<select name="type"><option value="ag">Assemblée générale</option><option value="com">Comité</option></select>') : '') + (t !== 'enc' ? aChamp('Titre (facultatif)', '<input name="titre" maxlength="80" value="' + esc(x ? x.titre : '') + '">') : '') + aChamp('Date', '<input type="date" name="date" value="' + (x ? x.date : '') + '">', false) + aChamp('Heure', '<input type="time" name="heure" value="' + (x ? esc(x.heure) : '19:00') + '">', false) + aChamp('Lieu', '<input name="lieu" maxlength="80" value="' + esc(x ? x.lieu : 'Caserne Truchtersheim') + '">') + aErr + aBoutons('rxreuok', 'Enregistrer', ' data-t="' + t + '"' + (x ? ' data-id="' + x.id + '"' : '')));
+
+  async function agirReu(act, el) {
+    const id = el.getAttribute('data-id'), v = el.getAttribute('data-v'), haut = () => { sauver(); rendre(); window.scrollTo(0, 0); }, op = (a, d, lib) => { fermerPanneau(); ajouterOp(a, d, lib, 'asso'); };
+    if (S.em && S.em.verrou) {
+      const E = S.em, aller = u => { emU = Object.assign({ g: emU.g }, u); rendreEm(); window.scrollTo(0, 0); };
+      switch (act) {
+        case 'rxemg': emU.g = Number(el.getAttribute('data-i')); rendreEm(); break;
+        case 'rxemliste': emCode = ''; aller({ e: 'liste' }); break;
+        case 'rxemnom': { const cat = el.getAttribute('data-c'), p = E.groupes.find(g => g.cat === cat).l.find(k => k.id === id); if (p && !E.signes[cat + ':' + id]) aller({ e: 'signer', p: { cat: cat, pid: id, nom: p.nom, qual: p.qual } }); break; }
+        case 'rxemajout': aller({ e: 'invite' }); break;
+        case 'rxeminvok': { const n = [asoV('prenom'), asoV('nom')], q = asoV('qual') === 'Autre' ? asoV('autre') : asoV('qual'); if (!n[0] || !n[1] || !q) return asoErreur('Remplis le prénom, le nom et la qualité.'); aller({ e: 'signer', p: { cat: 'inv', pid: '', nom: n.join(' '), qual: q } }); break; }
+        case 'rxemvider': emEffacer('emC'); break;
+        case 'rxemok': { const png = emImage('emC'), p = emU.p; if (!png) return toast('Signe dans le cadre avant de valider.', true); const d = new Date(), h = pad(d.getHours()) + ':' + pad(d.getMinutes());
+          E.file.push(Object.assign({ sid: uuid(), png: png, t: Date.now(), h: h }, p)); if (p.cat === 'inv') E.invites.push({ nom: p.nom, qual: p.qual, h: h }); else E.signes[p.cat + ':' + p.pid] = h;
+          sauver(); aller({ e: 'liste' }); toast('Merci, ta signature est enregistrée.'); emEnvoyer(); break; }
+        case 'rxemcad': aller({ e: 'code' }); break;
+        case 'rxemcode': {
+          const c = asoV('code').toUpperCase().replace(/[\s-]/g, ''); if (Date.now() < emBloque) return asoErreur('Trop d\'essais. Attends ' + Math.ceil((emBloque - Date.now()) / 1000) + ' secondes.'); if (c.length < 6) return asoErreur('Code trop court.');
+          if (asoOccupe) return; asoOccupe = true; el.disabled = true;
+          try { const r = await appel('emarge.deverrouiller', { jeton: E.jeton, code: c }, 'asso'); if (r.ok) { emRates = 0; emCode = c; aller({ e: 'menu' }); } else { if (++emRates >= 5) { emBloque = Date.now() + 60000; emRates = 0; } asoErreur(r.erreur); } } catch (e) { asoErreur(e.message + ' Les signatures restent gardées sur la tablette.'); } finally { asoOccupe = false; el.disabled = false; } break; }
+        case 'rxemsortir': {
+          if (!emCode) return aller({ e: 'code' }); const m = el.getAttribute('data-m'); await emEnvoyer();
+          if (m === 'clore' && E.file.length) return toast('Des signatures ne sont pas encore parties. Attends le réseau avant de clore.', true);
+          el.disabled = true; const err = await connexion(emCode); if (err) { el.disabled = false; return toast(err, true); }
+          emCode = ''; S.em.verrou = false; emU = { e: 'liste', g: 0 }; sauver(); try { document.fullscreenElement && document.exitFullscreen(); } catch (e) { }
+          toast('Ouverture…'); await assoSync(); const x = reuTrouver(E.rid); if (x) { if (x.type === 'enc') { S.espaceEnc = 'reu'; S.reuO = { m: m === 'clore' ? 'feuille' : 'seance', id: x.id }; } else { S.espaceEnc = 'asso'; S.asoVue = 'reunions'; S.asoOuvre = { m: 'feuille', id: x.id }; } }
+          haut(); if (m === 'clore' && x) reuPanClore(x); break; }
+      }
+      return;
+    }
+    switch (act) {
+      case 'rxouvrir': S.espaceEnc = 'reu'; S.reuO = null; haut(); break;
+      case 'rxsection': S.espaceEnc = 'section'; vue = S.vue = 'accueil'; haut(); break;
+      case 'rxretour': S.reuO = null; haut(); break;
+      case 'rxvoir': { const x = reuTrouver(id); if (!x) break; const m = el.getAttribute('data-m'); fermerPanneau(); if (x.type === 'enc') { S.espaceEnc = 'reu'; S.reuO = { m: m, id: id }; } else { S.asoVue = 'reunions'; S.asoOuvre = { m: 'feuille', id: id }; } haut(); break; }
+      case 'rxpoint': asoPan(RD().moi.resp ? 'Ajouter un point' : 'Proposer un point', aChamp('Rubrique', '<select name="rub"><option value="">— Choisir —</option>' + [1, 2, 3, 4].map(i => '<option value="' + i + '">' + esc(RD().rubriques[i]) + '</option>').join('') + '</select>') + aChamp('Mon point', '<input name="titre" maxlength="120" placeholder="En quelques mots">') + aChamp('Détail (facultatif)', '<textarea name="detail" maxlength="1500"></textarea>') + (RD().moi.resp ? '' : '<div class="champ large cases"><label><input type="checkbox" name="prive"> Visible seulement par Alexis avant la réunion</label></div>') + '<p class="petit champ large" style="margin:0">Ne cite pas un JSP pour un sujet personnel : parles-en directement à Alexis.</p>' + aErr + aBoutons('rxpointok', RD().moi.resp ? 'Ajouter' : 'Envoyer', ' data-id="' + id + '"')); break;
+      case 'rxpointok': if (!asoV('rub')) return asoErreur('Choisis une rubrique.'); if (!asoV('titre')) return asoErreur('Écris ton point.'); op('reu.point', { id: id, x: { rub: asoV('rub'), titre: asoV('titre'), detail: asoV('detail'), prive: !!asoV('prive') } }, 'Point : ' + asoV('titre')); break;
+      case 'rxpt': { const p = RD().points.find(k => k.id === id); ouvrirPanneau('<h2>' + esc(p.titre) + '</h2><p class="petit">' + esc(p.par) + '</p>' + (p.detail ? '<p>' + esc(p.detail).replace(/\n/g, '<br>') + '</p>' : '') + '<div class="btns">' + (RD().moi.resp && p.etat !== 'Reporté' ? '<button class="btn contour" data-act="rxetat" data-e="Reporté" data-id="' + id + '">Reporter à la suivante</button>' : '') + (RD().moi.resp && p.etat === 'Reporté' ? '<button class="btn contour" data-act="rxetat" data-e="Retenu" data-id="' + id + '">Remettre à l\'ordre du jour</button>' : '') + '<button class="btn danger" data-act="rxptsup" data-id="' + id + '">Retirer</button></div>'); break; }
+      case 'rxptsup': if (confirm('Retirer ce point ?')) op('reu.pointsuppr', { id: id }, 'Point retiré'); break;
+      case 'rxetat': op('reu.pointetat', { id: id, etat: el.getAttribute('data-e') }, 'Ordre du jour'); break;
+      case 'rxodj': if (confirm('Envoyer l\'ordre du jour aux encadrants ?')) op('reu.odj', { id: id }, 'Envoi de l\'ordre du jour'); break;
+      case 'rxcreer': rxPanReunion(null, el.getAttribute('data-t')); break;
+      case 'rxmodif': { const x = reuTrouver(id); rxPanReunion(x, x.type); break; }
+      case 'rxreuok': { const t = el.getAttribute('data-t'), x = { type: asoV('type') || t, date: asoV('date'), heure: asoV('heure'), lieu: asoV('lieu'), titre: asoV('titre') }; if (!x.date) return asoErreur('Choisis la date.'); if (!x.heure) return asoErreur('Choisis l\'heure.'); op(id ? 'reu.modifier' : 'reu.creer', id ? { id: id, x: x } : { x: x }, 'Réunion du ' + aDateC(x.date)); break; }
+      case 'rxannul': if (confirm('Annuler cette réunion ?' + (reuTrouver(id).type === 'enc' ? ' Les points passeront à la suivante.' : ''))) { S.reuO = null; S.asoOuvre = null; op('reu.annuler', { id: id }, 'Réunion annulée'); } break;
+      case 'rxdecnv': asoPan('Noter une décision', aChamp('Ce qu\'on décide de faire', '<input name="quoi" maxlength="200">') + aChamp('Qui s\'en occupe ?', '<select name="uid"><option value="">— Choisir —</option>' + RD().encadrants.map(e => '<option value="' + esc(e.id) + '">' + esc(e.nom) + '</option>').join('') + '</select>') + aChamp('Pour le', '<input type="date" name="pour">') + '<div class="champ large btns-l"><button type="button" class="btn lien" data-act="rxdate" data-v="' + rxFin('mardi') + '">Mardi prochain</button><button type="button" class="btn lien" data-act="rxdate" data-v="' + rxFin('mois') + '">Fin du mois</button></div>' + aErr + aBoutons('rxdecok', 'Noter', ' data-id="' + id + '" data-r="' + el.getAttribute('data-r') + '"')); break;
+      case 'rxdate': document.getElementById('fAso').elements.pour.value = v; break;
+      case 'rxdecok': if (!asoV('quoi')) return asoErreur('Écris la décision.'); if (!asoV('uid')) return asoErreur('Choisis qui s\'en occupe.'); if (!asoV('pour')) return asoErreur('Choisis la date.'); op('reu.decision', { id: id, x: { rub: Number(el.getAttribute('data-r')), quoi: asoV('quoi'), uid: asoV('uid'), pour: asoV('pour') } }, 'Décision : ' + asoV('quoi')); break;
+      case 'rxdec': { const d = RD().decisions.find(k => k.id === id); ouvrirPanneau('<h2>' + esc(d.quoi) + '</h2><p class="petit">' + esc(d.qui) + ' · pour le ' + aDateC(d.pour) + (d.faite ? ' · faite le ' + aDateC(d.faite) : '') + '</p><div class="btns"><button class="btn ' + (d.faite ? 'contour' : 'vert') + '" data-act="rxdecf" data-v="' + (d.faite ? '0' : '1') + '" data-id="' + id + '">' + (d.faite ? 'Pas encore faite' : 'C\'est fait') + '</button>' + (RD().moi.resp ? '<button class="btn danger" data-act="rxdecs" data-id="' + id + '">Supprimer</button>' : '') + '</div>'); break; }
+      case 'rxdecf': op('reu.decfaite', { id: id, fait: v === '1' }, 'Décision'); break;
+      case 'rxdecs': if (confirm('Supprimer cette décision ?')) op('reu.decsuppr', { id: id }, 'Décision supprimée'); break;
+      case 'rxfin': { const x = reuTrouver(id); if (!confirm(x.statut === 'Terminée' ? 'Refaire le compte rendu avec tes notes ?' : 'Terminer la réunion ?\nLe compte rendu sera visible par tous les encadrants. Tu pourras encore le corriger.')) break; clearTimeout(rxMin); delete S.reuSale;
+        S.outbox = S.outbox.filter((o, i) => !(o.action === 'reu.notes' && o.donnees.id === id && !(i === 0 && enCours))); op('reu.terminer', { id: id, notes: Object.assign({}, S.reuNotes && S.reuNotes[id]) }, 'Compte rendu de réunion'); break; }
+      case 'rxpdf': asoLire('reu.fichier', { id: id, quoi: el.getAttribute('data-q') }); break;
+      case 'rxverrou': emVerrouiller(id); break;
+      case 'rxreprendre': emVerrouiller(S.em.rid); break;
+      case 'rxsig': if (confirm('Retirer la signature de ' + v + ' ? Cette personne pourra signer à nouveau.')) op('emarge.retirer', { sid: id }, 'Signature retirée'); break;
+      case 'rxclore': if (S.em && S.em.file.length) { await emEnvoyer(); if (S.em.file.length) { toast('Des signatures ne sont pas encore parties.', true); break; } } reuPanClore(reuTrouver(id)); break;
+      case 'rxvider': emEffacer(v); break;
+      case 'rxcloreok': { const p = emImage('emP'), sec = asoV('second'), tard = !!asoV('tard'), s2 = emImage('emS'); if (!p) return asoErreur('Il manque ta signature.'); if (!sec) return asoErreur('Choisis qui signe avec toi.'); if (!tard && !s2) return asoErreur('Il manque la seconde signature.');
+        const r = await reuDirect(el, 'emarge.clore', { id: id, sigP: p, second: sec, sigS: tard ? '' : s2, plusTard: tard }, 'Archivage…'); if (r) { if (S.em && S.em.rid === id) delete S.em; fermerPanneau(); sauver(); rendre(); toast(r.message); } break; }
+      case 'rxsigner2': ouvrirPanneau('<h2>Signer la feuille</h2><p class="petit">' + esc(reuTrouver(id).nom) + '</p><form id="fAso" onsubmit="return false">' + emCadre('emS', 'Ta signature') + aErr + '<div class="btns"><button type="button" class="btn contour" data-act="rxvider" data-v="emS">Recommencer</button><button type="button" class="btn principal" data-act="rxsigner2ok" data-id="' + id + '">Signer</button></div></form>'); emBrancher('emS'); break;
+      case 'rxsigner2ok': { const s2 = emImage('emS'); if (!s2) return asoErreur('Signe dans le cadre.'); const r = await reuDirect(el, 'emarge.signer2', { id: id, sigS: s2 }, 'Archivage…'); if (r) { fermerPanneau(); rendre(); toast(r.message); } break; }
+    }
+  }
+  function agirChangeReu(act, el) {
+    if (act === 'rxqual') { const a = document.getElementById('rxAutre'); if (a) a.hidden = el.value !== 'Autre'; }
+    if (act === 'rxsecond' || act === 'rxtard') { const f = document.getElementById('fAso').elements, T = document.getElementById('rxTard'), sec = f.second.value === 'SEC'; if (T) { T.hidden = !sec; if (!sec) f.tard.checked = false; } document.getElementById('rxS2').hidden = !!(f.tard && f.tard.checked); if (act === 'rxsecond') emEffacer('emS'); }
   }
 
   /* ---------- Démarrage et synchro automatique ---------- */

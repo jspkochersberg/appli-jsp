@@ -771,3 +771,34 @@ details summary { cursor: pointer; padding: 6px 0; }
 .ev-regle { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--bord); border-radius: 10px; font-size: 14px; }
 .ev-regle summary { cursor: pointer; font-weight: 600; }
 .ev-regle p { margin: 6px 0; } .ev-regle b[class^="res-"] { display: inline-block; min-width: 38px; text-align: center; border-radius: 6px; padding: 0 4px; margin-right: 4px; }
+
+/* ---------- v1.21 : réunions et feuille d'émargement ---------- */
+.rx-prop { border-top: 1px solid var(--bord); padding: 10px 0; } .rx-prop .petit { display: block; } .rx-prop .btns { margin-top: 8px; }
+.em .em-haut { background: #991B1B; }
+.rx-rub textarea { min-height: 110px; }
+@media (min-width: 900px) { .rx-rub { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 0 24px; } .rx-rub h3 { grid-column: 1 / -1; } .rx-rub textarea { min-height: 190px; } .rx-rub .champ { margin-top: 0 !important; } }
+.em { min-height: 100vh; display: flex; flex-direction: column; } .em-haut { background: var(--rouge); color: #fff; padding: calc(14px + var(--haut)) 20px 14px; display: flex; align-items: center; gap: 16px; position: sticky; top: 0; z-index: 10; } .em-haut > div { flex: 1; } .em-haut h1 { margin: 0; font-size: 21px; } .em-haut button { width: 52px; height: 52px; border-radius: 12px; border: 1px solid rgba(255,255,255,.45); background: none; font-size: 22px; }
+.em-corps { max-width: 1180px; width: 100%; padding: 18px 20px 24px; } .em-tete { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; } .em-tete h2 { margin: 0 0 10px; font-size: 20px; }
+.em-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin: 6px 0 16px; }
+.em-nom { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 72px; padding: 8px 18px; border-radius: 14px; border: 1px solid var(--bord); background: var(--blanc); text-align: left; } .em-nom b { display: block; font-size: 18px; overflow-wrap: anywhere; } .em-nom small { color: var(--gris); font-size: 14px; } .em-nom i { font-style: normal; font-weight: 700; color: var(--rouge); white-space: nowrap; } .em-nom.ok { background: var(--vert-fond); border-color: var(--vert); } .em-nom.ok i { color: var(--vert); }
+html[data-theme="sombre"] .em-nom i { color: #F87171; } html[data-theme="sombre"] .em-nom.ok i { color: var(--vert); }
+.em-carte { max-width: 560px; margin: 24px auto; padding: 22px; } .em-signer { max-width: 900px; margin: 0 auto; text-align: center; } .em-signer h2 { margin: 8px 0 0; font-size: 24px; }
+.em-cadre { background: linear-gradient(#9CA3AF, #9CA3AF) no-repeat 50% 82% / 86% 1px, #fff; border: 1px solid var(--bord); border-radius: 12px; overflow: hidden; margin-top: 6px; } .em-cadre canvas { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+[hidden] { display: none !important; }
+
+/* ---------- v1.21 : espace Asso ---------- */
+.aso-l { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 0; border: 0; border-top: 1px solid var(--bord); background: none; text-align: left; font-size: 15px; }
+h3 + .aso-l, .bloc > .aso-l:first-child, .ev-h + .aso-l { border-top: 0; }
+.aso-c { flex: 1; min-width: 0; } .aso-c b { display: block; font-weight: 600; overflow-wrap: anywhere; } .aso-c .petit { display: block; margin-top: 1px; }
+.aso-f { color: var(--rouge); font-weight: 700; white-space: nowrap; }
+.aso-m { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.aso-plus { color: var(--vert); } .aso-moins { color: var(--orange); } .aso-manque { color: var(--rouge); } .aso-barre { text-decoration: line-through; opacity: .75; }
+.aso-gros { display: block; font-size: 30px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.aso-bloc { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; } .aso-2 { display: flex; gap: 16px; font-size: 14px; font-weight: 600; }
+.aso-jauge { display: block; height: 10px; border-radius: 5px; background: var(--brou-fond); overflow: hidden; margin: 6px 0; } .aso-jauge > span { display: block; height: 100%; background: #10B981; }
+.aso-t { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } .aso-t th, .aso-t td { padding: 9px 0 9px 6px; border-bottom: 1px solid var(--bord); text-align: right; font-weight: 400; white-space: nowrap; }
+.aso-t th:first-child { text-align: left; padding-left: 0; white-space: normal; } .aso-t thead th { color: var(--gris); font-size: 12px; white-space: normal; vertical-align: bottom; } .aso-t thead th:first-child, .aso-t tfoot th, .aso-t tfoot td { font-weight: 700; } .aso-t tfoot th, .aso-t tfoot td { border-bottom: 0; }
+.champ label.aso-rep { display: flex; align-items: center; gap: 10px; min-height: 52px; border-top: 1px solid var(--bord); color: var(--encre); font-size: 15px; font-weight: 500; } .aso-rep > span { flex: 1; } .champ .aso-rep input { width: 96px; flex: none; text-align: right; }
+.aso-fic { text-align: center; cursor: pointer; } .aso-fic input { position: absolute; width: 1px; height: 1px; opacity: 0; } .aso-fic:focus-within { outline: 2px solid var(--rouge); }
+html[data-theme="sombre"] .aso-manque, html[data-theme="sombre"] .aso-f { color: #F87171; }
+@media (max-width: 420px) { .entete .bascule button { padding: 6px 8px; } }
