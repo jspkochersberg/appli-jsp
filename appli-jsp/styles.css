@@ -775,6 +775,7 @@ details summary { cursor: pointer; padding: 6px 0; }
 /* ---------- v1.21 : réunions et feuille d'émargement ---------- */
 .rx-prop { border-top: 1px solid var(--bord); padding: 10px 0; } .rx-prop .petit { display: block; } .rx-prop .btns { margin-top: 8px; }
 .em .em-haut { background: #991B1B; }
+.g-coche { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 44px; cursor: pointer; } .g-coche input { width: 22px; height: 22px; flex: none; accent-color: var(--rouge); } #gRapE b { display: inline; font-size: inherit; margin: 0; } .lignes-p label[hidden], .champs[hidden] { display: none; }
 .rx-pt { border-top: 1px solid var(--bord); padding: 12px 0 6px; } h3 + .rx-pt { border-top: 0; padding-top: 4px; } .rx-pt-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; } .rx-pt-h b { overflow-wrap: anywhere; } .rx-pt p { margin: 6px 0; } .rx-pt .btn[disabled] { opacity: .35; }
 .rx-rub textarea { min-height: 110px; }
 @media (min-width: 900px) { .rx-rub { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 0 24px; } .rx-rub h3 { grid-column: 1 / -1; } .rx-rub textarea { min-height: 190px; } .rx-rub .champ { margin-top: 0 !important; } }
