@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.APPLI_CONFIG || {};
-  const APP_V = '1.25.0'; // version de CE fichier, à garder égale à VERSION dans config.js
+  const APP_V = '1.26.0'; // version de CE fichier, à garder égale à VERSION dans config.js
   const APIS = { planning: CFG.API_PLANNING, fiche: CFG.API_FICHE, eval: CFG.API_EVAL, hab: CFG.API_HAB, asso: CFG.API_ASSO };
   const STOCK = CFG.STOCK || 'appliJSP.v1'; // la copie de test garde ses données à part
   const ST = { VAL: 'Validé', ATT: 'En attente de validation', REV: 'À revoir', BROU: 'Brouillon' };
@@ -75,9 +75,20 @@
   }
   const ICO_TOURNE = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
   /** Bandeau rouge : titre à gauche, icône de chargement et logo de la section à droite. */
+  /* v1.26 : bandeau illustré (saison, moment de la journée, jour spécial), sauf Mes cours et si on l'a coupé dans Plus ▸ Apparence */
+  const CLE_BANDEAU = 'appliJSP.bandeau';
+  const bandeauOn = () => { try { return localStorage.getItem(CLE_BANDEAU) !== 'non'; } catch (e) { return true; } };
+  function sceneEntete(cls) {
+    if (!window.BANDEAU || !bandeauOn() || cls === 'mc') return '';
+    try {
+      const c = BANDEAU.contexte(new Date(), S.data && S.data.cours), w = Math.min(document.documentElement.clientWidth || 390, 1400);
+      return { ciel: BANDEAU.ciel(c.saison, c.moment), svg: BANDEAU.scene(c.saison, c.moment, c.special, w, 'e').replace('<svg class="b-scene"', '<svg class="b-scene" style="--dt:' + BANDEAU.dt() + '"') };
+    } catch (e) { return ''; }
+  }
   function entete(titre, sous, extra, cls) {
     const bas = extra && extra.indexOf('class="bascule"') >= 0; // v1.18 : la bascule Section | Mes cours passe sous le titre
-    return '<header class="entete' + (cls ? ' ' + cls : '') + '"><div class="ent-t"><h1>' + esc(titre) + '</h1>' + (bas ? '<div class="sous ligne-b">' + extra + '<span>' + esc(sous) + '</span></div>' : '<div class="sous">' + esc(sous) + '</div>') + '</div>' + (bas ? '' : extra || '') +
+    const sc = sceneEntete(cls);
+    return '<header class="entete' + (cls ? ' ' + cls : '') + (sc ? ' scene" style="--ciel:' + sc.ciel : '') + '">' + (sc ? '<div class="ent-scene">' + sc.svg + '</div>' : '') + '<div class="ent-t"><h1>' + esc(titre) + '</h1>' + (bas ? '<div class="sous ligne-b">' + extra + '<span>' + esc(sous) + '</span></div>' : '<div class="sous">' + esc(sous) + '</div>') + '</div>' + (bas ? '' : extra || '') +
       '<button class="tourne' + (tourneOn ? ' actif' : '') + '" id="tourne" data-act="actualiser" aria-label="Actualiser" title="Actualiser">' + ICO_TOURNE + '</button>' +
       '<img class="ent-logo" src="icons/logo-connexion.png" alt="JSP UT Truchtersheim"></header>';
   }
@@ -141,9 +152,10 @@
     if (apercuU) return chargerApercuU(apercuU.id, apercuU.nom, true);
     if (S.mode === 'jsp') {
       if (S.outbox.length) return traiterFile();
+      const pAg = agjSync(); // v1.26 : assemblée générale (API asso)
       try { const t0 = Date.now(), r = await appel('espace.sync', null, 'eval'); notePerf('eval', t0, r); horsLigne = false; if (r.auth === false) return deconnexionForcee(); if (r.ok) { S.espace = r; majNotifsEspace(); S.derniereSync = new Date().toISOString(); derniereErreur = ''; sauver(); } else derniereErreur = r.erreur || ''; }
       catch (e) { horsLigne = true; }
-      rendreFond(); return;
+      await pAg; rendreFond(); return;
     }
     if (S.mode === 'asso') { // bureau de l'association sans accès au reste de l'appli
       if (S.outbox.length) return traiterFile();
@@ -355,14 +367,14 @@
       const rep = await appel('sync');
       if (!rep.ok && rep.auth === false && apiOk('eval')) {
         const rj = await appel('espace.sync', null, 'eval');
-        if (rj.ok) { S.mode = 'jsp'; S.espace = rj; majNotifsEspace(); S.data = null; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = ''; espaceVue = 'accueil'; sauver(); rendre(); return null; }
+        if (rj.ok) { S.mode = 'jsp'; S.espace = rj; majNotifsEspace(); S.data = null; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = ''; espaceVue = 'accueil'; sauver(); rendre(); agjSync().then(() => { if (S.mode === 'jsp' && S.jspAg) rendre(); }); return null; }
       }
       if (!rep.ok && rep.auth === false && apiOk('asso')) {
         const ra = await appel('sync', null, 'asso');
         if (ra.ok && ra.moi && String(ra.moi.mid || '').slice(0, 2) === 'A:') { S.mode = 'asso'; S.dataA = ra; S.data = null; delete S.espace; S.asoVue = 'accueil'; S.asoOuvre = null; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = ''; sauver(); rendre(); return null; }
       }
       if (!rep.ok) { S.code = ancien; return rep.erreur || 'Code refusé.'; }
-      delete S.mode; delete S.espace; delete S.dataA; delete S.dataR; delete S.assoNon;
+      delete S.mode; delete S.espace; delete S.dataA; delete S.dataR; delete S.dataAg; delete S.jspAg; delete S.dataConf; delete S.assoNon;
       S.data = rep; S.derniereSync = new Date().toISOString(); horsLigne = false; derniereErreur = '';
       vue = S.vue = 'accueil'; sauver(); rendre();
       if (S.outbox.length) traiterFile(); else synchroniser();
@@ -379,7 +391,7 @@
   }
 
   function deconnexionForcee() {
-    S.code = null; S.data = null; delete S.mode; delete S.espace; delete S.dataA; delete S.dataR; delete S.assoNon; sauver(); fermerPanneau(); rendre();
+    S.code = null; S.data = null; delete S.mode; delete S.espace; delete S.dataA; delete S.dataR; delete S.dataAg; delete S.jspAg; delete S.dataConf; delete S.assoNon; sauver(); fermerPanneau(); rendre();
     toast('Ton code n\'est plus valide. Demande un nouveau code au responsable pédagogique.' +
       (S.outbox.length ? '\nTes ' + S.outbox.length + ' envoi(s) en attente partiront après reconnexion.' : ''), true);
   }
@@ -517,6 +529,7 @@
     if (S.espaceEnc === 'mescours' && !apercuU) { clearInterval(evTimer); evTimer = null; rendreMesCours(); verifNouv(); return; }
     if (S.espaceEnc === 'reu' && !apercuU) { if (reuVisible()) { rendreReu(); return; } S.espaceEnc = 'section'; }
     if (S.espaceEnc === 'asso' && !apercuU) { if (assoVisible()) { rendreAsso(); return; } S.espaceEnc = 'section'; }
+    if (S.espaceEnc === 'ag' && !apercuU) { if (agVisible()) { rendreAg(); return; } S.espaceEnc = 'section'; }
     if (S.espaceEnc === 'evaluation' && !apercuU) { if (evVisible()) { rendreEval(); verifNouv(); return; } S.espaceEnc = 'section'; }
     clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
     const d = S.data, dr = d.droits;
@@ -551,7 +564,14 @@
     verifNouv(); alVerif();
   }
   /** Hauteur du bloc fixe (titre + bandeau) : sert à coller le mois juste en dessous. */
-  function majHaut() { const h = document.getElementById('haut'); if (h) document.documentElement.style.setProperty('--hautH', h.offsetHeight + 'px'); }
+  function majHaut() { const h = document.getElementById('haut'); if (h) { if (replie) h.classList.add('replie'); document.documentElement.style.setProperty('--hautH', h.offsetHeight + 'px'); } }
+  let replie = false; // v1.26 : le bandeau illustré se replie en barre rouge dès qu'on fait défiler
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY, h = document.getElementById('haut'); if (!h || !h.querySelector('.entete.scene')) return;
+    const v = replie ? y > 4 : y > 70; if (v === replie) return;
+    if (v && document.documentElement.scrollHeight - window.innerHeight < 220) return; // page trop courte : on ne replie pas
+    replie = v; h.classList.toggle('replie', v); setTimeout(majHaut, 260);
+  }, { passive: true });
   window.addEventListener('resize', majHaut);
 
   function majEtat() {
@@ -718,7 +738,7 @@
     return '<div class="bloc moi-b"><span class="av grand">' + esc(initiales(u.nom)) + '</span><div><b>' + esc(u.nom) + '</b><div class="petit">' + esc(rolesTexte(u.roles)) + (u.niveaux.length ? ' · ' + esc(u.niveaux.join(', ')) : '') + '</div></div></div>' +
       groupe('Mon compte', [jeSuisEncadrant() && S.data.leaders ? ligne('dispos', 'dispo', 'Mes disponibilités', sr ? sr + ' soir(s) sans réponse' : 'À jour', sr) : '',
         AL() ? ligne('alertes', 'cloche', 'Alertes sur mon téléphone', !AL().pret ? (AL().mail ? 'Par e-mail' : 'Pas encore réglées') : alEtat() === 'actif' ? 'Activées sur cet appareil' : 'Pas activées ici', alAFaire() ? '!' : '') : '', ligne('compte', 'cle', 'E-mail et code d\'accès', u.email || 'Pas d\'e-mail'), ligne('agenda', 'planning', 'Agenda de la section', u.agenda ? 'Abonné' : 'Pas abonné')]) +
-      groupe('Mes espaces', [reuVisible() ? ligne('reu', 'reunion', 'Réunions d\'encadrement', 'Points, décisions, comptes rendus', '', 'espenc') : '', actSuit() ? ligne('activite', 'activite', 'Activité', 'Ce que font les JSP et l\'équipe', '', 'vue') : '']) +
+      groupe('Mes espaces', [agVisible() ? ligne('ag', 'asso', 'Assemblée générale', agQuoi() ? 'Le ' + aDateC(agQuoi().date) + ' · présence, procuration' : 'Convocations et procès-verbaux', '', 'agmouvrir') : '', reuVisible() ? ligne('reu', 'reunion', 'Réunions d\'encadrement', 'Points, décisions, comptes rendus', '', 'espenc') : '', actSuit() ? ligne('activite', 'activite', 'Activité', 'Ce que font les JSP et l\'équipe', '', 'vue') : '']) +
       groupe('Réglages', [ligne('apparence', 'apparence', 'Apparence et taille du texte', (themeChoisi() === 'clair' ? 'Clair' : themeChoisi() === 'auto' ? 'Comme le téléphone' : 'Sombre') + ' · texte ' + ({ n: 'normal', g: 'grand', tg: 'très grand' }[tailleChoisie()])), actSuit() ? ligne('activite', 'cloche', 'Notifications d\'activité', 'Ce que je reçois') : '']) +
       (peda ? groupe('Gestion · visible pour toi seul', [S.data.leaders ? ligne('soirs', 'dispo', 'Soirs et disponibilités', 'Qui est disponible, alertes') : '', S.data.leaders ? ligne('leaders', 'etoile', 'Leaders de cours', 'Leader par défaut, délais, alertes') : '', ligne('users', 'users', 'Utilisateurs et codes'), ligne('deleg', 'deleg', 'Délégations'), ligne('sante', 'sante', 'Santé de l\'appli')]) : '') +
       groupe('Envois', [ligne('envois', 'envoi', 'Envois et synchronisation', S.outbox.length ? S.outbox.length + ' en attente' : 'Tout est envoyé', S.refus.length)]) +
@@ -1933,7 +1953,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { asso: '1.7.0', planning: '1.12.0', fiche: '1.9.0', eval: '1.15.0', hab: '1.5.0' };
+  const VERSIONS_API = { asso: '1.8.0', planning: '1.13.0', fiche: '1.9.0', eval: '1.15.0', hab: '1.5.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement', asso: 'Association' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -1999,6 +2019,7 @@
     // v1.17 : relances « leader recherché » reçues, tant que le cours cherche un leader et que je ne me suis pas positionné(e)
     notifsVisibles().filter(x => x.type === 'leader-relance').forEach(x => { const c = coursAffiches().find(y => y.n === Number(x.n)); if (c && chercheLeader(c) && !monChoix(c.n)) add('orange', '🙋', 'Leader recherché : ' + c.theme + ' (' + c.tranche + ', ' + dateLongue(c.date) + '). Positionne-toi si ce thème te plaît.', 'detail', { n: c.n }); });
     // v1.25 : alertes sur le téléphone, disponibilités, avis pour les entretiens, réunions d'encadrement
+    agAFaireSection(add); // v1.26 : assemblée générale
     if (alAFaire()) add('orange', '🔔', alEtat() === 'ios-ecran' ? 'Installe l\'appli sur l\'écran d\'accueil pour recevoir les alertes sur ton iPhone.' : alEtat() === 'refuse' ? 'Les notifications de l\'appli sont bloquées sur ce téléphone : débloque-les pour recevoir les alertes.' : 'Active les alertes sur ce téléphone : nouveaux cours, manque d\'encadrants, carnets…', 'alertesouvrir');
     { const l2 = soirsSansReponse(); if (l2.length) add('orange', '🗓️', l2.length === 1 ? 'Soir de cours du ' + dateLongue(l2[0]) + ' : es-tu disponible ?' : l2.length + ' soirs de cours sans réponse : indique tes disponibilités.', 'mesdispos'); }
     if (peda && S.data.leaders) { const A = LD().alerte || { seuil: 3, jours: 7 }, peu = soirsAVenir().filter(dt => joursAvant(dt) <= A.jours && presentsSoir(dt).length < A.seuil);
@@ -2023,11 +2044,11 @@
       (x.n ? ' data-n="' + x.n + '"' : '') + (x.date ? ' data-date="' + x.date + '"' : '') + '><span class="todo-ic">' + x.ic + '</span><span>' + esc(x.txt) + '</span></button>' +
       '<button class="notif-x" data-act="todox" data-k="' + x.k + '" data-sig="' + x.sig + '" aria-label="Masquer cette tâche" title="Masquer cette tâche (elle revient si elle change)">✕</button></div>').join('') : '<div class="vide">✅ Rien à faire pour l\'instant.</div>';
     const nNl = notifsVisibles().filter(n => !n.lu).length || notifsVisibles().length;
-    return bandeauLeaderDispo() + secAccueil('afaire', 'À traiter', l.filter(x => x.niv !== 'info').length || l.length, items +
+    return bandeauLeaderDispo() + dcCarte() + secAccueil('afaire', 'À traiter', l.filter(x => x.niv !== 'info').length || l.length, items +
       (nbM ? '<div class="btns"><button class="btn lien" data-act="todoreaff">Réafficher ' + (nbM > 1 ? 'les ' + nbM + ' tâches masquées' : 'la tâche masquée') + '</button></div>' : '')) +
-      reuCarte() + secAccueil('notifs', 'Notifications', nNl, vueNotifs() + (actSuit() ? '<div class="btns"><button class="btn lien" data-act="activite">Tout voir dans Activité ›</button></div>' : ''));
+      agCarteSection() + reuCarte() + secAccueil('notifs', 'Notifications', nNl, vueNotifs() + (actSuit() ? '<div class="btns"><button class="btn lien" data-act="activite">Tout voir dans Activité ›</button></div>' : ''));
   }
-  const nbAFaire = () => aFaireVisibles().filter(x => x.niv !== 'info').length;
+  const nbAFaire = () => aFaireVisibles().filter(x => x.niv !== 'info').length + dcNb();
 
   /* ----- Santé de l'appli (Profil, responsable pédagogique) ----- */
   let sante = null, santeEnCours = false;
@@ -2484,7 +2505,7 @@
     const nouv = lectureSeule() ? [] : jalonsNouveaux(D), tous = jalons(D);
     const ap = D.autopos || {}, nAide = Object.keys(ap).filter(k => ap[k][0] === 'A').length;
     const qz = quizDispo(D), aFaire = qz.filter(x => !x.res).length;
-    return '<h2 class="titre-vue">Bonjour ' + esc(D.jsp.prenom) + ' 👋</h2>' +
+    return '<h2 class="titre-vue">Bonjour ' + esc(D.jsp.prenom) + ' 👋</h2>' + (lectureSeule() ? '' : agjCarte()) +
       (nouv.length ? '<div class="bloc jalon-new"><h3>🎉 Bravo !</h3>' + nouv.slice(0, 3).map(ligneJalon).join('') + (nouv.length > 3 ? '<p class="petit">… et ' + (nouv.length - 3) + ' autre(s).</p>' : '') +
         '<div class="btns"><button class="btn principal" data-act="jalonsvus">Super !</button></div></div>' : '') +
       (D.pause ? '<div class="alerte">⏸ Tu es en pause pour le moment' + (D.pause.jusqua ? ' (jusqu\'au ' + dFr(D.pause.jusqua) + ')' : '') + '. Prends soin de toi !</div>' : '') +
@@ -2787,6 +2808,7 @@
   }
   function contenuEspace(D) {
     if (espaceVue === 'fiches') { espaceVue = 'reviser'; revVue = 'fiches'; }
+    if (espaceVue === 'ag') return agjVue();
     return espaceVue === 'livret' ? espaceLivret(D) : espaceVue === 'cours' ? espaceCours(D) : espaceVue === 'reviser' ? espaceReviser(D) : espaceVue === 'carnet' ? espaceCarnet(D) : espaceVue === 'moi' ? espaceMoi(D) : espaceAccueil(D);
   }
   function rendreEspace() {
@@ -2885,7 +2907,9 @@
   try { matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (themeChoisi() === 'auto') appliquerTheme(); }); } catch (e) { }
   function blocApparence(jsp) {
     const c = themeChoisi(), b = (v, cls, lib) => '<button class="' + (c === v ? 'on' : '') + '" data-act="theme" data-v="' + v + '"><span class="ap-ech ' + cls + '"></span>' + lib + '</button>';
+    const bo = bandeauOn();
     return '<div class="bloc"><h3>🎨 Apparence</h3><div class="app-choix">' + b('sombre', 's', 'Sombre') + b('clair', 'c', 'Clair') + b('auto', 'a', 'Comme mon téléphone') + '</div>' +
+      '<label class="al-cat"><span class="ligne-t"><b>Bandeau illustré</b><small>Les JSP et le camion, selon la saison, l\'heure et les jours de fête</small></span><input type="checkbox" class="sw" data-act-change="bandeau"' + (bo ? ' checked' : '') + '></label>' +
       '<p class="petit">Réglé pour cet appareil : le choix reste sur le téléphone ou la tablette, même après une déconnexion.' + (jsp ? '' : ' Sur la tablette de la section, il s\'applique à tous ceux qui s\'y connectent.') + '</p></div>';
   }
 
@@ -2894,6 +2918,7 @@
    * ===================================================================== */
   const SV = p => '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
   const ICO = {
+    euro: SV('<circle cx="12" cy="12" r="9"/><path d="M15 8.5a4 4 0 1 0 0 7M7 11h6M7 13.5h6"/>'), doc: SV('<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>'), horloge: SV('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'), main: SV('<path d="M7 11V5.5a1.5 1.5 0 0 1 3 0V11M10 10V4a1.5 1.5 0 0 1 3 0v6M13 10.5V5.5a1.5 1.5 0 0 1 3 0V13M16 11.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.7L4.3 14a1.5 1.5 0 0 1 2.5-1.7L8 14"/>'), asso: SV('<path d="M3 10l9-6 9 6M5 10v9M19 10v9M9 10v9M15 10v9M3 21h18"/>'),
     accueil: SV('<path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>'), planning: SV('<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
     soiree: SV('<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM9 12h6M9 16h4"/>'), jsp: SV('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><circle cx="17.5" cy="9" r="2.5"/><path d="M17 14.5c2.3.2 3.9 1.8 4.5 4.5"/>'),
     plus: SV('<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>'),
@@ -2976,20 +3001,27 @@
   /* =====================================================================
    * v1.17 — NOUVEAUTÉS DE LA VERSION (s'ouvre une fois par personne et par version, même sur la tablette partagée)
    * ===================================================================== */
-  const NOUV_V = '1.25', CLE_NOUV = 'appliJSP.nouveautes';
+  const NOUV_V = '1.26', CLE_NOUV = 'appliJSP.nouveautes';
   let nouvMontre = false;
-  function nouvQui() { return S.mode === 'jsp' ? (S.espace && S.espace.jsp ? 'j' + (S.espace.jsp.id || S.espace.jsp.prenom) : '') : (S.data && S.data.user ? 'u' + S.data.user.id : ''); }
+  function nouvQui() { return S.mode === 'jsp' ? (S.espace && S.espace.jsp ? 'j' + (S.espace.jsp.id || S.espace.jsp.prenom) : '') : S.mode === 'asso' ? (S.dataA && S.dataA.moi ? 'a' + S.dataA.moi.nom : '') : (S.data && S.data.user ? 'u' + S.data.user.id : ''); }
   function nouvLu() { try { return JSON.parse(localStorage.getItem(CLE_NOUV) || '{}'); } catch (e) { return {}; } }
   function verifNouv() {
     if (nouvMontre || apercuU || apercu || !S.code || couche.innerHTML) return;
     const q = nouvQui(); if (!q) return;
     const l = nouvLu(); if (l[q] === NOUV_V || l['*'] === NOUV_V) { nouvMontre = true; if (S.mode !== 'jsp' && !alerteAuto()) visiteAuto(); return; }
-    nouvMontre = true; l[q] = NOUV_V; try { localStorage.setItem(CLE_NOUV, JSON.stringify(l)); } catch (e) { }
-    setTimeout(() => { if (!couche.innerHTML) voirNouveautes(true); }, 400);
+    const avant = l[q] || l['*'] || ''; nouvMontre = true; l[q] = NOUV_V; try { localStorage.setItem(CLE_NOUV, JSON.stringify(l)); } catch (e) { }
+    setTimeout(() => { if (!couche.innerHTML) voirNouveautes(true, avant); }, 400);
   }
-  function voirNouveautes(puisVisite) {
-    const jsp = S.mode === 'jsp', peda = !jsp && aRole('PEDA');
+  function voirNouveautes(puisVisite, avant) {
+    const jsp = S.mode === 'jsp', seul = S.mode === 'asso', peda = !jsp && !seul && aRole('PEDA'), bureau = !!(S.dataA && S.dataA.moi && S.dataA.moi.fonction);
     const it = (ic, t, d) => '<div class="nv-i"><span class="nv-ic">' + ic + '</span><div><b>' + t + '</b><div class="petit">' + d + '</div></div></div>';
+    // v1.26 en tête ; les nouveautés de la v1.25 restent pour qui ne les a pas encore vues
+    const nB = it('🚒', 'Un nouveau bandeau', 'Les JSP et le camion changent avec les saisons, le lever et le coucher du soleil, et les jours de fête. Tu peux le couper dans Plus ▸ Apparence.');
+    const n26 = jsp ? [nB, it('🏛️', 'L\'assemblée générale', 'Quand l\'association te convoque, une carte apparaît sur ton accueil : dis si tu viens, lis l\'ordre du jour et télécharge la convocation pour tes parents. Les procès-verbaux y sont aussi.')] :
+      [it('📌', 'Confié à toi', 'Une décision de réunion t\'est confiée ? Elle arrive en haut de ton accueil, en orange. Écris où tu en es, puis touche « C\'est fait » : c\'est repris à la réunion suivante.')].concat(seul ? [] : [nB, it('🏛️', 'L\'assemblée générale dans l\'appli', 'Convocation, ordre du jour, réponse « je viens » ou « absent », procuration (tu demandes, le membre accepte, tu signes au doigt) et procès-verbaux publiés : Plus ▸ Assemblée générale.')]).concat(bureau ? [
+        it('🗂️', 'L\'espace Asso redessiné', '5 onglets avec Plus, qui regroupe le Dossier, la gestion et l\'exercice. « À traiter » en tête de l\'accueil, avec la prochaine assemblée.'),
+        it('📋', 'Les réponses à l\'assemblée', 'Étape « Réponses » : qui vient, qui a donné procuration, liste nominative des JSP, relance en un geste. Le président publie le PV aux membres quand il est relu et signé.')] : []);
+    if (avant === '1.25' || jsp && avant) { ouvrirNouveautes(n26, puisVisite && !jsp && !seul && avant !== '1.25'); return; }
     const l = jsp ? [
       it('🎨', 'Un nouveau look', 'Ton espace est plus clair et plus lisible. Le thème sombre reste le réglage de départ ; tu peux agrandir le texte dans « Moi ».'),
       it('★', 'Qui mène ton cours', 'Dans « Cours », tu vois maintenant le leader de chaque cours à venir.')
@@ -3006,6 +3038,10 @@
       it('🗒️', 'Réunions d\'encadrement', 'Rappel par e-mail 7 jours avant, demande de points aux encadrants avec une date limite, remplaçant si tu es absent, horaires notés pendant la séance et compte rendu envoyé en PDF.'),
       it('💬', 'Avis pour les entretiens', 'Fiche du JSP ▸ Entretiens : « Demander des avis » aux encadrants qui le connaissent. Les avis restent privés.')
     ] : []);
+    ouvrirNouveautes(n26.concat(seul ? [] : l), puisVisite);
+  }
+  function ouvrirNouveautes(l, puisVisite) {
+    const jsp = S.mode === 'jsp';
     ouvrirPanneau('<h2>✨ Nouveautés de la version ' + NOUV_V + '</h2><p class="petit">Ce qui change pour toi avec cette mise à jour.</p><div class="nv">' + l.join('') + '</div>' +
       '<div class="btns"><button class="btn principal" data-act="fermer"' + (puisVisite && !jsp ? ' data-puis="visite"' : '') + '>' + (puisVisite && !jsp ? 'Faire la visite guidée' : 'C\'est parti !') + '</button></div><p class="petit" style="text-align:center">Tu retrouves cette fenêtre dans ' + (jsp ? '« Moi »' : 'Plus ▸ Aide') + '.</p>');
   }
@@ -3018,7 +3054,7 @@
   const CLE_AL = 'appliJSP.alertes', FB_V = '10.12.2';
   const AL_CATS = [['planning', '📅', 'Planning', 'Nouveau cours publié, cours modifié'], ['equipe', '🎯', 'Leader et appui', 'Tu es désigné(e) leader ou mis(e) en appui, rappel de préparation'],
     ['dispos', '🙋', 'Disponibilités', 'Nouveau soir de cours, manque d\'encadrants'], ['carnet', '📓', 'Carnets de bord', 'Un JSP de ton niveau écrit dans son carnet'],
-    ['avis', '💬', 'Avis d\'entretien', 'On te demande ton avis sur un JSP'], ['reunion', '🗓️', 'Réunions d\'encadrement', 'Proposer tes points avant la réunion']];
+    ['avis', '💬', 'Avis d\'entretien', 'On te demande ton avis sur un JSP'], ['reunion', '🗓️', 'Réunions d\'encadrement', 'Proposer tes points avant la réunion'], ['asso', '🏛️', 'Association', 'Convocation à l\'AG, procuration, procès-verbal publié'], ['decisions', '📌', 'Décisions', 'Une décision t\'est confiée, rappels avant la date et la réunion', true]];
   const alLoc = () => { try { return JSON.parse(localStorage.getItem(CLE_AL) || '{}') || {}; } catch (e) { return {}; } };
   const alSet = o => { const l = Object.assign(alLoc(), o); try { localStorage.setItem(CLE_AL, JSON.stringify(l)); } catch (e) { } return l; };
   const AL = () => (S.data && S.data.alertes) || null;
@@ -3031,7 +3067,7 @@
     const A = AL(); if (!A || !A.pret) return 'off';
     if (alIOS() && !alAutonome()) return 'ios-ecran';
     if (!alSupporte()) return 'nonsupporte';
-    if (Notification.permission === 'denied') return 'refuse';
+    if (Notification.permission === 'denied' || (alPermQ === 'denied' && Notification.permission !== 'granted')) return 'refuse';
     const l = alLoc();
     return Notification.permission === 'granted' && l.aid && (A.appareils || []).some(a => a.id === l.aid) ? 'actif' : 'inactif';
   }
@@ -3041,6 +3077,16 @@
     if (/iPad/.test(u) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad'; if (/iPhone/.test(u)) return 'iPhone';
     const m = u.match(/Android[^;]*;\s*([^;)]+?)(?:\sBuild|\))/); if (/Android/.test(u)) return 'Android' + (m && m[1] && !/^K$|wv/.test(m[1]) ? ' · ' + m[1].trim().slice(0, 30) : '');
     return /Windows/.test(u) ? 'Ordinateur Windows' : /Mac/.test(u) ? 'Mac' : 'Ordinateur';
+  }
+  /* v1.26 : l'API Permissions suit l'autorisation même quand Chrome ne réaffiche plus la demande (après un « Bloquer »),
+   * et prévient quand elle change dans les réglages du téléphone : l'activation reprend alors toute seule. */
+  let alPermQ = '', alAttente = false, alVuEtat = '';
+  try { if (navigator.permissions && navigator.permissions.query) navigator.permissions.query({ name: 'notifications' }).then(q => { alPermQ = q.state; q.onchange = () => { alPermQ = q.state; alReprise(); }; }).catch(() => { }); } catch (e) { }
+  function alReprise() {
+    if (!alConcerne()) return;
+    if (alAttente && Notification.permission === 'granted' && alEtat() === 'inactif') { alAttente = false; alActiver(true); return; }
+    const e = alEtat(); if (alVuEtat && e !== alVuEtat && !couche.innerHTML && !saisieEnCours()) rendre(); // l'état a changé dans les réglages
+    alVuEtat = e;
   }
   let alFb = null;
   async function alJeton() {
@@ -3060,18 +3106,25 @@
     S.data.alertes = rep.alertes; alSet({ vu: auj(), desactive: false }); sauver();
   }
   /** Le bouton « Activer » : la demande d'autorisation part tout de suite (geste de l'utilisateur), avant tout le reste. */
-  async function alActiver() {
+  async function alActiver(reprise) {
     if (apercuU) { toast('👁 Aperçu : lecture seule.', true); return; }
     const e = alEtat();
     if (e === 'ios-ecran' || e === 'nonsupporte') { alPanneau(); return; }
+    if (e === 'refuse') { alAide('refuse'); return; } // le navigateur ne redemande plus : on explique où autoriser
     let perm = Notification.permission;
-    try { if (perm !== 'granted') perm = await Notification.requestPermission(); } catch (er) { perm = Notification.permission; }
-    if (perm !== 'granted') { alPanneau(); rendre(); return; }
+    if (perm !== 'granted') {
+      document.querySelectorAll('[data-act="alactiver"]').forEach(b => { b.disabled = true; b.textContent = '⏳ Réponds à la demande du téléphone…'; });
+      // Après un refus, Chrome peut ne plus afficher la demande (ou la cacher) : sans réponse en 10 s, on aide
+      try { perm = await Promise.race([Notification.requestPermission(), new Promise(ok => setTimeout(() => ok('sansreponse'), 10e3))]); } catch (er) { perm = Notification.permission; }
+      if (perm !== 'granted' && Notification.permission === 'granted') perm = 'granted';
+    }
+    if (perm !== 'granted') { alAide(perm === 'denied' || Notification.permission === 'denied' ? 'refuse' : 'muette'); rendre(); return; }
     if (!navigator.onLine) { toast('Il faut du réseau pour activer les alertes.', true); return; }
     const b = document.querySelector('[data-act="alactiver"]'); if (b) { b.disabled = true; b.textContent = '⏳ Activation…'; }
     try {
       const jeton = await alJeton(); if (!jeton) throw new Error('le téléphone n\'a pas donné de jeton');
       await alEnvoyerJeton(jeton);
+      alAttente = false;
       ouvrirPanneau('<div class="al-pop"><div class="al-cloche ok">✅</div><h2>Alertes activées !</h2><p>Ce téléphone sera prévenu des nouveautés de l\'appli JSP. Tu choisis ce que tu reçois dans <b>Plus ▸ Alertes</b>.</p>' +
         '<div class="btns col"><button class="btn principal" data-act="altester">Recevoir une alerte d\'essai</button><button class="btn contour" data-act="alfin">Continuer</button></div></div>');
       rendre();
@@ -3111,11 +3164,7 @@
       '<p>Sur iPhone, les alertes marchent quand l\'appli est installée sur l\'écran d\'accueil. C\'est rapide&nbsp;:</p>' +
       '<ol class="al-et"><li><b>Touche le bouton Partager</b> <span class="al-k">⬆</span> en bas de Safari.</li><li>Choisis <b>« Sur l\'écran d\'accueil »</b>, puis « Ajouter ».</li><li><b>Ouvre l\'appli depuis la nouvelle icône</b> et touche « Activer les alertes ».</li></ol>' +
       '<p class="petit">Ton code te sera demandé une fois dans l\'appli installée.</p><div class="btns col"><button class="btn principal" data-act="alfin"' + suite + '>J\'ai compris</button></div></div>');
-    if (e === 'refuse') return ouvrirPanneau('<div class="al-pop"><div class="al-cloche">🔕</div><h2>Les notifications sont bloquées</h2>' +
-      '<p>Ce téléphone a refusé les notifications de l\'appli. Pour les autoriser :</p>' +
-      (alIOS() ? '<ol class="al-et"><li>Ouvre <b>Réglages ▸ Notifications</b>.</li><li>Choisis l\'appli <b>JSP Truch</b>.</li><li>Active <b>« Autoriser les notifications »</b>.</li></ol>'
-        : '<ol class="al-et"><li><b>Appui long sur l\'icône</b> de l\'appli ▸ <b>ⓘ Infos sur l\'appli</b> ▸ <b>Notifications</b> ▸ Autoriser.</li><li>Ou dans Chrome : le <b>cadenas 🔒</b> à gauche de l\'adresse ▸ <b>Autorisations</b> ▸ Notifications ▸ Autoriser.</li></ol>') +
-      '<div class="btns col"><button class="btn principal" data-act="alactiver">J\'ai autorisé : activer</button>' + plusTard + '</div></div>');
+    if (e === 'refuse') return alAide('refuse', auto);
     if (e === 'nonsupporte') return ouvrirPanneau('<div class="al-pop"><div class="al-cloche">🔕</div><h2>Pas de notifications sur cet appareil</h2><p>Ce navigateur ne sait pas recevoir les notifications de l\'appli. ' +
       (AL() && AL().mail ? 'Tu reçois les alertes par e-mail.' : 'Ajoute ton e-mail (Plus ▸ E-mail et code) pour recevoir les alertes par e-mail.') + '</p><p class="petit">Sur Android, ouvre l\'appli dans Chrome.</p><div class="btns col"><button class="btn principal" data-act="alfin"' + suite + '>OK</button></div></div>');
     ouvrirPanneau('<div class="al-pop"><div class="al-cloche">🔔</div><h2>Active les alertes</h2>' +
@@ -3124,17 +3173,32 @@
       '<div class="btns col"><button class="btn principal grand" data-act="alactiver">🔔 Activer les alertes</button>' + plusTard + '</div>' +
       (auto ? '<button class="btn lien al-partage" data-act="alpartage">Appareil partagé : ne plus demander ici</button>' : '') + '</div>');
   }
+  /** v1.26 : aide quand l'autorisation a été refusée (« Bloquer » touché par erreur) ou que la demande ne s'affiche plus. */
+  function alAide(raison, auto) {
+    alAttente = true;
+    const site = location.host, installee = alAutonome(), suite = auto ? ' data-puis="visite"' : '';
+    const etapes = alIOS() ? '<ol class="al-et"><li>Ouvre <b>Réglages</b> ▸ <b>Notifications</b>.</li><li>Choisis l\'appli <b>JSP Truch</b>.</li><li>Active <b>« Autoriser les notifications »</b>, puis reviens ici.</li></ol>'
+      : '<ol class="al-et">' + (installee ? '<li><b>Appui long sur l\'icône</b> de l\'appli sur l\'écran d\'accueil ▸ <b>ⓘ Infos sur l\'appli</b> ▸ <b>Notifications</b> ▸ active <b>« Autoriser les notifications »</b>.</li>' : '') +
+        '<li>' + (installee ? 'Si ce n\'est pas suffisant, dans ' : 'Dans ') + '<b>Chrome</b> : <b>⋮</b> en haut à droite ▸ <b>Paramètres</b> ▸ <b>Paramètres des sites</b> ▸ <b>Notifications</b>. Dans « Bloqués », touche <b>' + esc(site) + '</b> ▸ <b>Autoriser</b>.</li>' +
+        (installee ? '' : '<li>Plus rapide : le <b>cadenas 🔒</b> (ou ⚙) à gauche de l\'adresse ▸ <b>Autorisations</b> ▸ Notifications ▸ <b>Autoriser</b>.</li>') +
+        '<li>Reviens dans l\'appli : l\'activation reprend toute seule.</li></ol><p class="petit">Autre navigateur (Samsung Internet, Firefox…) : même principe, dans ses paramètres ▸ notifications des sites.</p>';
+    ouvrirPanneau('<div class="al-pop"><div class="al-cloche">🔕</div><h2>' + (raison === 'muette' ? 'Le téléphone n\'a pas affiché la demande' : 'Les notifications sont bloquées') + '</h2>' +
+      '<p>' + (raison === 'muette' ? 'Après un refus, le navigateur ne repose plus toujours la question. Autorise l\'appli à la main, c\'est rapide :' : 'Le navigateur ne repose plus la question après un « Bloquer ». Autorise l\'appli à la main :') + '</p>' + etapes +
+      '<div class="btns col"><button class="btn principal" data-act="alactiver">J\'ai autorisé : activer</button><button class="btn lien" data-act="alplustard"' + suite + '>Plus tard</button></div>' +
+      '<p class="petit">En attendant, ' + (AL() && AL().mail ? 'les alertes arrivent par e-mail.' : 'tu ne reçois pas les alertes : ajoute ton e-mail dans Plus ▸ E-mail et code.') + '</p></div>');
+  }
   /* ----- Plus ▸ Alertes ----- */
   function blocAlertes() {
     const A = AL(), peda = aRole('PEDA');
     if (!A) return '<div class="bloc"><p class="petit">Les alertes arrivent avec la prochaine synchronisation (API planning 1.12).</p></div>';
-    const e = alEtat(), l = alLoc(), reg = A.reglages || {};
+    const e = alEtat(), l = alLoc(), reg = A.reglages || {}; alVuEtat = e;
     const etat = !A.pret ? '<div class="alerte">Les notifications ne sont pas encore réglées' + (peda ? ' : c\'est plus bas, dans « Réglage des notifications ».' : ' par le responsable pédagogique.') + ' En attendant, les alertes partent ' + (A.mail ? 'par e-mail.' : '… nulle part : ajoute ton e-mail.') + '</div>'
       : e === 'actif' ? '<div class="al-etat on"><span>🔔</span><div><b>Activées sur cet appareil</b><div class="petit">' + esc(alNomAppareil()) + '</div></div></div><div class="btns"><button class="btn contour" data-act="altester">Alerte d\'essai</button><button class="btn lien" data-act="aldesact">Désactiver ici</button></div>'
       : '<div class="al-etat"><span>🔕</span><div><b>Pas activées sur cet appareil</b><div class="petit">' + ({ refuse: 'Les notifications sont bloquées par le téléphone.', 'ios-ecran': 'Sur iPhone, ajoute d\'abord l\'appli à l\'écran d\'accueil.', nonsupporte: 'Ce navigateur ne reçoit pas de notifications.' }[e] || (A.mail ? 'Tu reçois les alertes par e-mail en attendant.' : 'Sans e-mail ni notifications, tu ne reçois aucune alerte.')) + '</div></div></div>' +
-        (e !== 'nonsupporte' ? '<div class="btns"><button class="btn principal" data-act="' + (e === 'inactif' ? 'alactiver' : 'alpanneau') + '">🔔 Activer les alertes</button></div>' : '');
+        (e !== 'nonsupporte' ? '<div class="btns"><button class="btn principal" data-act="' + (e === 'inactif' ? 'alactiver' : 'alpanneau') + '">🔔 Activer les alertes</button></div>' +
+          (e === 'inactif' || e === 'refuse' ? '<div class="btns-l"><button class="btn lien" data-act="alaide">La demande ne s\'affiche pas ou j\'ai touché « Bloquer »</button></div>' : '') : '');
     const autres = (A.appareils || []).filter(a => a.id !== l.aid);
-    const cats = '<div class="bloc"><h3>Ce que je reçois</h3>' + AL_CATS.map(c => '<label class="al-cat"><span class="al-ic">' + c[1] + '</span><span class="ligne-t"><b>' + c[2] + '</b><small>' + c[3] + '</small></span>' +
+    const cats = '<div class="bloc"><h3>Ce que je reçois</h3>' + AL_CATS.map(c => c[4] ? '<div class="al-cat"><span class="al-ic">' + c[1] + '</span><span class="ligne-t"><b>' + c[2] + '</b><small>' + c[3] + '</small></span><span class="statut valide">Toujours active</span></div>' : '<label class="al-cat"><span class="al-ic">' + c[1] + '</span><span class="ligne-t"><b>' + c[2] + '</b><small>' + c[3] + '</small></span>' +
       '<input type="checkbox" class="sw" data-act-change="alreg" data-k="' + c[0] + '"' + (reg[c[0]] === false ? '' : ' checked') + '></label>').join('') +
       '<p class="petit">' + (A.mail ? 'Sans notifications sur ton téléphone, ces alertes arrivent par e-mail (les carnets dans un résumé à 19 h).' : 'Pas d\'e-mail enregistré : sans notifications, tu ne reçois pas ces alertes.') + '</p></div>';
     return '<div class="bloc"><h3>Cet appareil</h3>' + etat + (autres.length ? '<p class="petit">Aussi activées sur : ' + autres.map(a => esc(a.appareil)).join(', ') + '.</p>' : '') + '</div>' + cats + (peda ? blocAlertesPeda() : '');
@@ -3187,6 +3251,8 @@
     else if (o === 'alertes') { vue = S.vue = 'plus'; S.plusVue = 'alertes'; }
     else if (o === 'carnets') { vue = S.vue = 'jsp'; jspVue = 'carnets'; S.carnetVuAvant = S.carnetVu || ''; S.carnetVu = new Date().toISOString(); }
     else if (o === 'reunion' && reuVisible()) { agir('espenc', faux('reu')); return; }
+    else if (o === 'ag') { if (agVisible()) S.espaceEnc = 'ag'; else vue = S.vue = 'accueil'; }
+    else if (o === 'decisions') { S.espaceEnc = 'section'; vue = S.vue = 'accueil'; }
     else if (o === 'avis') { vue = S.vue = 'accueil'; if (S.dataE && S.dataE.avis) setTimeout(panneauAvisListe, 300); }
     else vue = S.vue = 'accueil';
     sauver(); rendre(); window.scrollTo(0, 0);
@@ -3195,6 +3261,7 @@
     switch (act) {
       case 'alactiver': alActiver(); return true;
       case 'alpanneau': case 'alertesouvrir': alPanneau(); return true;
+      case 'alaide': alAide(alEtat() === 'refuse' ? 'refuse' : 'muette'); return true;
       case 'alplustard': case 'alfin': fermerPanneau(); if (el.getAttribute('data-puis') === 'visite' || act === 'alfin') setTimeout(visiteAuto, 300); return true;
       case 'alpartage': alSet({ partage: true }); fermerPanneau(); toast('D\'accord, l\'appli ne le demandera plus sur cet appareil.'); rendre(); setTimeout(visiteAuto, 300); return true;
       case 'altester': (async () => { if (!navigator.onLine) return toast('Il faut du réseau.', true); try { const r = await appel('alertes.tester'); if (!r.ok) toast(r.erreur, true); else { S.data.alertes = r.alertes; toast(r.message); } } catch (e) { toast(e.message, true); } })(); return true;
@@ -4246,6 +4313,8 @@
 
   /* ---------- Actions (un seul gestionnaire pour tout) ---------- */
   async function agir(act, el) {
+    if (/^ag[mj]/.test(act)) return agirAg(act, el);
+    if (/^dcx/.test(act)) return agirDc(act, el);
     if (/^rx/.test(act)) return agirReu(act, el);
     if (S.em && S.em.verrou) return;
     if (/^aso/.test(act)) return agirAsso(act, el);
@@ -4962,6 +5031,7 @@
 
   /** Changements de listes (select avec data-act-change). */
   function agirChange(act, el) {
+    if (act === 'bandeau') { try { localStorage.setItem(CLE_BANDEAU, el.checked ? 'oui' : 'non'); } catch (e) { } replie = false; if (S.mode === 'jsp' || apercu) rendreEspace(); else rendre(); return; }
     if (act === 'alreg') return alReglageChange(el);
     if (/^rx/.test(act)) return agirChangeReu(act, el);
     if (/^aso/.test(act)) return agirChangeAsso(act, el);
@@ -6018,7 +6088,7 @@
     let r; try { r = await appel('sync', null, 'asso'); } catch (e) { return; }
     if (S.code !== code || apercuU) return;
     if (r.ok) { aPoser(r); if (S.dataA) S.dataA.version = r.version; delete S.assoNon; }
-    else if (r.bureau === false || r.auth === false) { delete S.dataA; delete S.dataR; S.assoNon = { c: empreinte(code), t: Date.now() }; if (S.espaceEnc === 'asso' || S.espaceEnc === 'reu') S.espaceEnc = 'section'; }
+    else if (r.bureau === false || r.auth === false) { delete S.dataA; delete S.dataR; delete S.dataAg; delete S.jspAg; delete S.dataConf; S.assoNon = { c: empreinte(code), t: Date.now() }; if (S.espaceEnc === 'asso' || S.espaceEnc === 'reu') S.espaceEnc = 'section'; }
     else return;
     sauver(); if (!couche.innerHTML) rendreFond();
   }
@@ -6049,19 +6119,20 @@
   function rendreAsso() {
     clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
     const D = AD(), y = window.scrollY, seul = S.mode === 'asso', compta = !aSecr();
-    const vues = ['accueil', 'membres'].concat(compta ? ['comptes'] : [], ['reunions', 'dossier'], seul ? ['moi'] : []);
+    const vues = ['accueil', 'membres'].concat(compta ? ['comptes'] : [], ['reunions', 'plus']); // v1.26 : Dossier et Profil rejoignent « Plus »
+    if (S.asoVue === 'dossier' || S.asoVue === 'moi') S.asoVue = 'plus';
     if (vues.indexOf(S.asoVue) < 0) S.asoVue = 'accueil';
-    if (!compta && S.asoOuvre && ['feuille', 'odj', 'pv', 'manifs', 'manif', 'decs', 'frais'].indexOf(S.asoOuvre.m) < 0) S.asoOuvre = null;
-    const o = S.asoOuvre, L = { accueil: ['🏠', 'Accueil'], membres: ['👥', 'Membres'], comptes: ['💶', 'Comptes'], reunions: ['🗓️', 'Réunions'], dossier: ['📁', 'Dossier'], moi: ['👤', 'Profil'] };
+    if (!compta && S.asoOuvre && ['feuille', 'odj', 'pv', 'rep', 'manifs', 'manif', 'decs', 'frais'].concat(ASO_SOUS).indexOf(S.asoOuvre.m) < 0) S.asoOuvre = null;
+    const o = S.asoOuvre, L = { accueil: [ICO.accueil, 'Accueil'], membres: [ICO.jsp, 'Membres'], comptes: [ICO.euro, 'Comptes'], reunions: [ICO.planning, 'Réunions'], plus: [ICO.plus, 'Plus'] };
     const att = aAttente();
-    const ges = o && G_VUES.indexOf(o.m) >= 0 && S.asoVue === 'accueil' ? gestVue(o) : null;
-    const contenu = ges ? ges : o && o.m === 'jsp' ? asoVueJsp(o.id) : o && o.m === 'bilan' ? asoVueBilan() : S.asoVue === 'membres' ? asoVueMembres() : S.asoVue === 'reunions' ? asoVueReunions() : S.asoVue === 'comptes' ? asoVueComptes() : S.asoVue === 'dossier' ? asoVueDossier() : S.asoVue === 'moi' ? asoVueMoi() : asoVueAccueil();
+    const ges = o && G_VUES.indexOf(o.m) >= 0 && (S.asoVue === 'accueil' || S.asoVue === 'plus') ? gestVue(o) : null;
+    const contenu = ges ? ges : o && o.m === 'jsp' ? asoVueJsp(o.id) : o && o.m === 'bilan' ? asoVueBilan() : S.asoVue === 'membres' ? asoVueMembres() : S.asoVue === 'reunions' ? asoVueReunions() : S.asoVue === 'comptes' ? asoVueComptes() : S.asoVue === 'plus' ? (o && ASO_SOUS.indexOf(o.m) >= 0 ? asoSousPlus(o.m) : asoVuePlus()) : asoVueAccueil();
     app.innerHTML = '<div class="haut" id="haut">' + entete('Association', D.moi.nom + ' · ' + D.moi.fonction, seul ? '' : basculeEnc(), 'as') + '<button class="etat" id="etat" data-act="actualiser"></button></div>' +
       '<main>' + (D.test ? '<div class="alerte">🧪 <b>Mode test</b> : ces comptes sont des essais, ils seront effacés avant l\'utilisation réelle.</div>' : '') +
       (att.length ? '<div class="alerte">⏳ En attente d\'envoi, à ne pas ressaisir :<br>' + att.map(x => '• ' + esc(x.libelle)).join('<br>') + '</div>' : '') +
       S.refus.map((r, i) => r.op.module === 'asso' ? '<div class="alerte rouge"><b>Refusé : ' + esc(r.libelle) + '</b><br>' + esc(r.erreur) + '<br><button class="btn lien" data-act="oublierrefus" data-i="' + i + '">Effacer ce message</button></div>' : '').join('') + contenu + '</main>' +
       '<nav class="nav">' + vues.map(v => '<button data-act="asovue" data-v="' + v + '" class="' + (S.asoVue === v ? 'actif' : '') + '"><span class="ico">' + L[v][0] + '</span>' + L[v][1] + '</button>').join('') + '</nav>';
-    window.scrollTo(0, y); majEtat(); majHaut();
+    window.scrollTo(0, y); majEtat(); majHaut(); if (seul) verifNouv();
   }
 
   /* ---------- Accueil ---------- */
@@ -6081,25 +6152,25 @@
       if (k.date >= a && !k.conv && k.limite && k.limite <= J30) x('Convoquer : ' + esc(k.nom), k.limite < a ? '⚠️ Délai de ' + k.delai + ' jours dépassé' : 'À envoyer avant le ' + aDateC(k.limite), 'rxvoir', ' data-m="odj" data-id="' + k.id + '"');
       if (k.date < a && !k.pvLe && k.peutPv && (k.points || []).length) x('Écrire le procès-verbal', esc(k.nom), 'rxvoir', ' data-m="pv" data-id="' + k.id + '"');
     });
-    if (aPres()) D.acces.filter(z => !z.viaPlanning && !z.code).forEach(z => x('Créer le code de ' + esc(z.nom), 'Sans code, pas d\'accès à l\'espace Asso', 'asovue', ' data-v="dossier"'));
-    D.echeances.filter(e => e.date <= J30).forEach(e => x(esc(e.titre), (e.date < a ? '⚠️ En retard depuis le ' : 'Pour le ') + aDateC(e.date), 'asovue', ' data-v="dossier"'));
+    if (aPres()) D.acces.filter(z => !z.viaPlanning && !z.code).forEach(z => x('Créer le code de ' + esc(z.nom), 'Sans code, pas d\'accès à l\'espace Asso', 'asoplus', ' data-v="acces"'));
+    D.echeances.filter(e => e.date <= J30).forEach(e => x(esc(e.titre), (e.date < a ? '⚠️ En retard depuis le ' : 'Pour le ') + aDateC(e.date), 'asoplus', ' data-v="eche"'));
     gestAFaire(x);
-    if (aPres() && !D.documents.some(d => d.type === 'Statuts')) x('Ajouter les statuts', 'Dans le Dossier, au format PDF', 'asovue', ' data-v="dossier"');
+    if (aPres() && !D.documents.some(d => d.type === 'Statuts')) x('Ajouter les statuts', 'Plus ▸ Documents, au format PDF', 'asoplus', ' data-v="docs"');
+    agAFaireBureau(x); // v1.26 : réponses à l'assemblée, procès-verbal à publier
     return l;
   }
   function asoVueAccueil() {
     const D = AD(), l = asoAFaire();
-    let h = '<div class="bloc"><h3>À faire</h3>' + (l.length ? l.map(x => aLigne(x[0], x[1], '<span class="aso-f" aria-hidden="true">›</span>', x[2], x[3])).join('') : '<p class="petit">Rien à faire pour le moment.</p>') + '</div>';
+    let h = (S.mode === 'asso' ? dcCarte() : '') + '<div class="bloc"><div class="bloc-tete"><h3>À traiter</h3>' + (l.length ? '<span class="compte">' + l.length + '</span>' : '') + '</div>' + (l.length ? l.map(x => aLigne(x[0], x[1], '<span class="aso-f" aria-hidden="true">›</span>', x[2], x[3])).join('') : '<p class="petit">Rien à traiter pour le moment.</p>') + '</div>';
+    const ag = (D.reunions || []).filter(k => k.type === 'ag' && k.date >= auj()).sort((a, b) => a.date.localeCompare(b.date))[0];
+    if (ag) h += '<h3 class="groupe-t">Prochaine assemblée générale</h3>' + agCarteBureau(ag);
+    else if (aPres()) h += '<div class="bloc"><h3>Assemblée générale</h3><p class="petit">Aucune assemblée prévue.</p><div class="btns"><button class="btn contour" data-act="rxcreer" data-t="ag">Préparer une assemblée générale</button></div></div>';
     if (!aSecr()) {
       const e = D.exercices[D.exercices.length - 1], C = aCotis(D.saison), p = C.total ? Math.min(100, Math.round(C.recu / C.total * 100)) : 0, n = k => C.l.filter(j => j.etat === k && (j.actif || k === 'ok')).length;
-      h += '<button class="bloc aso-bloc" data-act="asovue" data-v="comptes"><span class="bloc-tete"><b>Compte de l\'association</b><span class="petit">exercice ' + aExoNom(e.annee) + '</span></span><span class="aso-gros">' + eur(D.soldes.banque) + '</span>' +
+      h += '<h3 class="groupe-t">Comptes et cotisations</h3><button class="bloc aso-bloc" data-act="asovue" data-v="comptes"><span class="bloc-tete"><b>Compte de l\'association</b><span class="petit">exercice ' + aExoNom(e.annee) + '</span></span><span class="aso-gros">' + eur(D.soldes.banque) + '</span>' +
         '<span class="aso-2"><span class="aso-plus">Recettes ' + eur(e.totRec) + '</span><span class="aso-moins">Dépenses ' + eur(e.totDep) + '</span></span>' + (D.soldes.aDeposer ? '<span class="petit">Plus ' + eur(D.soldes.aDeposer) + ' à déposer</span>' : '') + '</button>' +
         '<button class="bloc aso-bloc" data-act="asovue" data-v="membres"><span class="bloc-tete"><b>Cotisations ' + D.saison + '</b><span class="petit">' + eur(C.recu) + ' sur ' + eur(C.total) + '</span></span><span class="aso-jauge"><span style="width:' + p + '%"></span></span><span class="petit">' + n('ok') + ' membres à jour, ' + n('part') + ' en plusieurs fois, ' + n('rien') + ' en attente</span></button>';
     }
-    h += gestMenu();
-    const ag = (D.reunions || []).filter(k => k.type === 'ag' && k.date >= auj()).sort((a, b) => a.date.localeCompare(b.date))[0];
-    if (ag) h += '<button class="bloc aso-bloc" data-act="rxvoir" data-m="odj" data-id="' + ag.id + '"><span class="bloc-tete"><b>Assemblée générale</b><span class="aso-f" aria-hidden="true">›</span></span><span class="petit">' + reuLong(ag.date) + ' à ' + esc(ag.heure) + ' · ' + reuNbPts(ag) + '</span></button>';
-    else if (aPres()) h += '<div class="bloc"><h3>Assemblée générale</h3><p class="petit">Aucune assemblée prévue.</p><div class="btns"><button class="btn contour" data-act="rxcreer" data-t="ag">Préparer une assemblée générale</button></div></div>';
     return h;
   }
 
@@ -6156,13 +6227,39 @@
       (tr ? '<p class="petit">« Transmettre » met le rapport dans le Dossier : Virginie le voit sans accéder aux comptes.</p>' : '');
   }
 
-  /* ---------- Dossier ---------- */
-  function asoVueDossier() {
-    const D = AD(), ed = !aTres(), a = auj();
-    return '<div class="bloc"><h3>Échéances</h3>' + (D.echeances.map(e => aLigne(esc(e.titre), aDateC(e.date) + (e.annuel ? ' · tous les ans' : '') + (e.detail ? '<br>' + esc(e.detail) : ''), e.date < a ? aBadge('alerte-b', 'En retard') : e.date <= plusJours(a, 30) ? aBadge('revoir', 'Bientôt') : '', ed ? 'asoeche' : '', ' data-id="' + e.id + '"')).join('') || '<p class="petit">Aucune échéance.</p>') + (ed ? '<div class="btns"><button class="btn contour" data-act="asoeche">Ajouter une échéance</button></div>' : '') + '</div>' +
-      '<div class="bloc"><h3>Documents</h3>' + (D.documents.slice().sort((x, y) => x.type.localeCompare(y.type, 'fr') || y.le.localeCompare(x.le)).map(d => aLigne(esc(d.titre), esc(d.type) + ' · ' + aDateC(d.le) + (d.financier ? ' · 🔒 financier, non visible par Virginie' : ''), '<span class="aso-f" aria-hidden="true">›</span>', 'asodoc', ' data-id="' + d.id + '"')).join('') || '<p class="petit">Aucun document. Commence par les statuts et l\'inscription au tribunal.</p>') + (ed ? '<div class="btns"><button class="btn contour" data-act="asodocaj">Ajouter un document</button></div>' : '') + '</div>' +
-      (aCpt() ? '<div class="bloc"><h3>Catégories</h3><p class="petit">Touche une catégorie pour la renommer ou la masquer.</p>' + ['Recette', 'Dépense'].map(t => '<h4 class="ev-h">' + t + 's</h4>' + D.categories.filter(c => c.type === t).map(c => aLigne(esc(c.nom), '', c.active ? '' : aBadge('brouillon', 'masquée'), c.nom === 'Cotisations' ? '' : 'asocat', ' data-t="' + t + '" data-v="' + esc(c.nom) + '"')).join('') + '<button class="btn lien" data-act="asocat" data-t="' + t + '">Ajouter une catégorie</button>').join('') + '</div>' : '') +
-      (aPres() ? '<div class="bloc"><h3>Accès du bureau</h3>' + D.acces.map(x => aLigne(esc(x.nom), esc(x.fonction) + (x.viaPlanning ? (x.relie ? ' · même code que pour l\'appli JSP' : ' · ⚠️ compte introuvable dans l\'appli') : x.code ? '<br>Code <span class="code-mini">' + esc(x.code) + '</span>' : '<br>Pas encore de code'), '', x.viaPlanning ? '' : 'asoacces', ' data-v="' + esc(x.nom) + '"')).join('') + '</div>' : '');
+  /* ---------- v1.26 : « Plus » (dossier, gestion, exercice, accès, mon compte) ---------- */
+  const ASO_SOUS = ['docs', 'eche', 'cats', 'acces', 'moi'];
+  const aLm = (act, extra, ico, t, sous, n) => '<button class="ligne-m" data-act="' + act + '"' + (extra || '') + '><span class="ligne-ic">' + ICO[ico] + '</span><span class="ligne-t"><b>' + t + '</b>' + (sous ? '<small>' + sous + '</small>' : '') + '</span>' + (n ? '<span class="compte">' + n + '</span>' : '') + '<span class="chev" aria-hidden="true">›</span></button>';
+  const aGroupe = (t, l) => { l = l.filter(Boolean); return l.length ? '<h3 class="groupe-t">' + t + '</h3><div class="liste-m">' + l.join('') + '</div>' : ''; };
+  function asoVuePlus() {
+    const D = AD(), a = auj(), seul = S.mode === 'asso', bientot = D.echeances.filter(e => e.date <= plusJours(a, 30)).length, sous = v => ' data-v="' + v + '"';
+    let ges = [];
+    if (D.manifs) {
+      const pro = D.manifs.filter(m => m.date >= a).sort((x, y) => x.date.localeCompare(y.date))[0], dec = D.decs.filter(d => !d.faite), fr = D.frais.filter(f => f.etat === 'À valider' || f.etat === 'Validée'), sv = (D.subv || []).filter(k => ['À faire', 'Envoyée', 'Acceptée'].indexOf(k.etat) >= 0), av = gAValider().length;
+      ges = [aLm('asogvoir', sous('frais'), 'carte', 'Notes de frais', fr.length ? gN(fr.length, 'note') + ' en cours' : 'Aucune en cours', av),
+        aLm('asogvoir', sous('manifs'), 'trophee', 'Manifestations', pro ? esc(pro.nom) + ', ' + aDateC(pro.date) : 'Aucune prévue'),
+        D.subv ? aLm('asogvoir', sous('subvs'), 'euro', 'Subventions', sv.length ? gN(sv.length, 'demande') + ' en cours' : 'Aucune en cours') : '',
+        aLm('asogvoir', sous('decs'), 'cible', 'Décisions du bureau', dec.length ? gN(dec.length, 'décision') + ' en cours' : 'Aucune en cours'),
+        D.subv ? aLm('asogvoir', sous('controle'), 'stats', 'Contrôle des comptes', D.reviseurs.length ? 'Réviseurs : ' + esc(D.reviseurs.join(', ')) : 'Rapprochement bancaire et réviseurs') : '',
+        aPres() ? aLm('asogpass', '', 'envoi', 'Dossier de passation', 'Tout remettre au prochain bureau') : ''];
+    }
+    const an = D.exercices.length ? D.exercices[D.exercices.length - 1].annee : 0;
+    return aGroupe('Dossier', [aLm('asoplus', sous('docs'), 'doc', 'Documents', 'Statuts, procès-verbaux, assurance · ' + D.documents.length), aLm('asoplus', sous('eche'), 'horloge', 'Échéances', bientot ? bientot + ' dans les 30 jours' : D.echeances.length ? 'Aucune dans les 30 jours' : 'Aucune', bientot)]) +
+      aGroupe('Gestion', ges) +
+      aGroupe('Réunions', [reuVisible() ? aLm('rxouvrir', '', 'reunion', 'Réunions d\'encadrement', 'Points, décisions, comptes rendus') : '', agVisible() ? aLm('agmouvrir', '', 'asso', 'Ma réponse à l\'assemblée générale', 'Présence, procuration, documents') : '']) +
+      (!aSecr() && an ? aGroupe('Exercice', [aLm('asobilan', ' data-a="' + an + '"', 'stats', 'Bilan et budget', 'Exercice ' + aExoNom(an)), aCpt() ? aLm('asoplus', sous('cats'), 'grille', 'Catégories', 'Recettes et dépenses') : '']) : '') +
+      (aPres() ? aGroupe('Accès', [aLm('asoplus', sous('acces'), 'cle', 'Accès du bureau', D.acces.map(x => esc(x.fonction)).join(', '))]) : '') +
+      (seul ? aGroupe('Mon compte', [aLm('asoplus', sous('moi'), 'apparence', 'Apparence, texte et déconnexion', esc(D.moi.nom))]) : '') +
+      '<p class="petit" style="text-align:center">Version ' + APP_V + ' · API association ' + esc(D.version || '') + '</p>';
+  }
+  function asoSousPlus(m) {
+    const D = AD(), ed = !aTres(), a = auj(), ret = '<button class="btn lien" data-act="asoretour">‹ Plus</button>';
+    if (m === 'moi') return ret + asoVueMoi();
+    if (m === 'eche') return ret + '<div class="bloc"><h3>Échéances</h3>' + (D.echeances.map(e => aLigne(esc(e.titre), aDateC(e.date) + (e.annuel ? ' · tous les ans' : '') + (e.detail ? '<br>' + esc(e.detail) : ''), e.date < a ? aBadge('alerte-b', 'En retard') : e.date <= plusJours(a, 30) ? aBadge('revoir', 'Bientôt') : '', ed ? 'asoeche' : '', ' data-id="' + e.id + '"')).join('') || '<p class="petit">Aucune échéance.</p>') + (ed ? '<div class="btns"><button class="btn contour" data-act="asoeche">Ajouter une échéance</button></div>' : '') + '</div>';
+    if (m === 'docs') return ret + '<div class="bloc"><h3>Documents</h3>' + (D.documents.slice().sort((x, y) => x.type.localeCompare(y.type, 'fr') || y.le.localeCompare(x.le)).map(d => aLigne(esc(d.titre), esc(d.type) + ' · ' + aDateC(d.le) + (d.financier ? ' · 🔒 financier, non visible par la secrétaire' : ''), '<span class="aso-f" aria-hidden="true">›</span>', 'asodoc', ' data-id="' + d.id + '"')).join('') || '<p class="petit">Aucun document. Commence par les statuts et l\'inscription au tribunal.</p>') + (ed ? '<div class="btns"><button class="btn contour" data-act="asodocaj">Ajouter un document</button></div>' : '') + '</div>';
+    if (m === 'cats' && aCpt()) return ret + '<div class="bloc"><h3>Catégories</h3><p class="petit">Touche une catégorie pour la renommer ou la masquer.</p>' + ['Recette', 'Dépense'].map(t => '<h4 class="ev-h">' + t + 's</h4>' + D.categories.filter(c => c.type === t).map(c => aLigne(esc(c.nom), '', c.active ? '' : aBadge('brouillon', 'masquée'), c.nom === 'Cotisations' ? '' : 'asocat', ' data-t="' + t + '" data-v="' + esc(c.nom) + '"')).join('') + '<button class="btn lien" data-act="asocat" data-t="' + t + '">Ajouter une catégorie</button>').join('') + '</div>';
+    if (m === 'acces' && aPres()) return ret + '<div class="bloc"><h3>Accès du bureau</h3>' + D.acces.map(x => aLigne(esc(x.nom), esc(x.fonction) + (x.viaPlanning ? (x.relie ? ' · même code que pour l\'appli JSP' : ' · ⚠️ compte introuvable dans l\'appli') : x.code ? '<br>Code <span class="code-mini">' + esc(x.code) + '</span>' : '<br>Pas encore de code'), '', x.viaPlanning ? '' : 'asoacces', ' data-v="' + esc(x.nom) + '"')).join('') + '</div>';
+    S.asoOuvre = null; return asoVuePlus();
   }
   const asoVueMoi = () => blocApparence() + blocTaille() + '<div class="bloc"><h3>' + esc(AD().moi.nom) + '</h3><p class="petit">' + esc(AD().moi.fonction) + ' de l\'association. Ton code t\'est donné par Alexis.</p><div class="btns"><button class="btn contour" data-act="deconnexion">Se déconnecter</button></div></div><p class="petit" style="text-align:center">Version ' + APP_V + ' · API association ' + esc(AD().version || '') + '</p>';
 
@@ -6216,6 +6313,7 @@
     const op = (a, x, lib) => { fermerPanneau(); ajouterOp(a, x, lib, 'asso'); };
     switch (act) {
       case 'asovue': fermerPanneau(); S.asoVue = v; S.asoOuvre = null; haut(); break;
+      case 'asoplus': fermerPanneau(); S.asoVue = 'plus'; S.asoOuvre = { m: v }; haut(); break;
       case 'asoretour': S.asoOuvre = null; haut(); break;
       case 'asojsp': S.asoOuvre = { m: 'jsp', id: id }; haut(); break;
       case 'asobilan': asoAnnee = an; S.asoVue = 'comptes'; S.asoOuvre = { m: 'bilan' }; haut(); break;
@@ -6307,7 +6405,7 @@
    *  Écrans ouverts depuis l'accueil Asso (S.asoOuvre.m). Les montants des comptes ne sont jamais envoyés à la secrétaire.
    * ===================================================================== */
   const gN = (n, un, pl) => n + ' ' + (n > 1 ? pl || un + 's' : un), gF = '<span class="aso-f" aria-hidden="true">›</span>', gTxt = t => esc(t).replace(/\n/g, '<br>');
-  const gRet = (v, lib) => '<button class="btn lien" data-act="asogvoir" data-v="' + v + '">‹ ' + lib + '</button>', gAcc = '<button class="btn lien" data-act="asoretour">‹ Accueil</button>';
+  const gRet = (v, lib) => '<button class="btn lien" data-act="asogvoir" data-v="' + v + '">‹ ' + lib + '</button>', gAcc = '<button class="btn lien" data-act="asoretour">‹ Plus</button>';
   const gVal = s => String(s == null || s === 0 ? '' : s).replace('.', ',');
   const gGain = m => AD().ecritures ? AD().ecritures.filter(e => e.manif === m.id).reduce((s, e) => { const k = e.type === 'Dépense' ? 'dep' : 'rec'; s[k] += cts(e.montant); return s; }, { rec: 0, dep: 0 }) : null;
   const gRelancer = s => (s.etat === 'Envoyée' || s.etat === 'Acceptée') && s.relance && s.relance <= auj();
@@ -6426,7 +6524,7 @@
     const D = AD(), id = el.getAttribute('data-id'), v = el.getAttribute('data-v'), d = id ? ' data-id="' + id + '"' : '', op = (a, x, lib) => { fermerPanneau(); ajouterOp(a, x, lib, 'asso'); }, haut = () => { fermerPanneau(); sauver(); rendre(); window.scrollTo(0, 0); };
     const M = id && D.manifs.find(m => m.id === id), sv = id && (D.subv || []).find(s => s.id === id), dt = (n, x) => '<input type="date" name="' + n + '" value="' + (x || '') + '">';
     switch (act) {
-      case 'asogvoir': S.asoVue = 'accueil'; S.asoOuvre = { m: v, id: id || '' }; haut(); break;
+      case 'asogvoir': S.asoVue = 'plus'; S.asoOuvre = { m: v, id: id || '' }; haut(); break;
       case 'asogmnv': asoPan(M ? 'Modifier' : 'Nouvelle manifestation', aChamp('Nom', '<input name="nom" maxlength="80" list="gNoms" value="' + esc(M ? M.nom : '') + '"><datalist id="gNoms">' + ['Soirée tartes flambées', 'Messti', 'Vente de calendriers', 'Tombola', 'Vente de gâteaux', 'Repas de fin d\'année'].map(n => '<option value="' + n + '">').join('') + '</datalist>') + aChamp('Date', dt('date', M && M.date), false) + aChamp('Lieu', '<input name="lieu" maxlength="80" value="' + esc(M ? M.lieu : '') + '">', false) + aChamp('Notes', '<textarea name="notes" maxlength="3000">' + esc(M ? M.notes : '') + '</textarea>') + aErr + aBoutons('asogmok', 'Enregistrer', d)); break;
       case 'asogmcop': asoPan('Refaire : ' + esc(M.nom), aChamp('Nouvelle date', dt('date')) + '<input type="hidden" name="nom" value="' + esc(M.nom) + '"><input type="hidden" name="lieu" value="' + esc(M.lieu) + '"><input type="hidden" name="notes" value="">' + aErr + aBoutons('asogmok', 'Créer', ' data-c="' + id + '"'), 'La liste des choses à prévoir est reprise, décochée.'); break;
       case 'asogmok': { const c = el.getAttribute('data-c'); if (!asoV('nom')) return asoErreur('Écris le nom.'); if (!asoV('date')) return asoErreur('Choisis la date.'); if (c) S.asoOuvre = { m: 'manifs' }; op('asso.manif', { id: id || '', copie: c || '', x: { nom: asoV('nom'), date: asoV('date'), lieu: asoV('lieu'), notes: asoV('notes'), bilan: M ? M.bilan : '' } }, 'Manifestation ' + asoV('nom')); break; }
@@ -6450,7 +6548,7 @@
       case 'asogsetok': { const e = el.getAttribute('data-e'), x = { id: id, etat: e, date: asoV('date') }; if (e === 'Reçue' && asoV('ecr')) { op('asso.subvetat', { id: id, etat: e, ecr: asoV('ecr') }, 'Subvention reçue'); break; } if (!x.date) return asoErreur('Choisis la date.'); if (e === 'Acceptée' || e === 'Reçue') { x.montant = asoNb(asoV('montant')); if (x.montant == null) return asoErreur('Montant invalide.'); } if (e === 'Reçue') { x.mode = asoV('mode'); x.cat = asoV('cat'); if (!x.mode || !x.cat) return asoErreur('Choisis le mode et la catégorie.'); } op('asso.subvetat', x, 'Subvention ' + sv.org); break; }
       case 'asogdnv': { const k = id ? D.decs.find(x => x.id === id) : null; asoPan(k ? 'Modifier la décision' : 'Noter une décision', aChamp('Ce qu\'on décide de faire', '<input name="quoi" maxlength="200" value="' + esc(k ? k.quoi : '') + '">') + aChamp('Qui s\'en occupe ?', '<select name="mid"><option value="">— Choisir —</option>' + (D.membres.adultes || []).map(a => '<option value="' + esc(a.id) + '"' + (k && k.mid === a.id ? ' selected' : '') + '>' + esc(a.nom) + '</option>').join('') + '</select>') + aChamp('Pour le', dt('pour', k && k.pour)) + aErr + aBoutons('asogdok', 'Enregistrer', d + ' data-r="' + (el.getAttribute('data-r') || '') + '" data-p="' + (el.getAttribute('data-p') || '') + '"')); break; }
       case 'asogdok': if (!asoV('quoi')) return asoErreur('Écris la décision.'); if (!asoV('mid')) return asoErreur('Choisis qui s\'en occupe.'); if (!asoV('pour')) return asoErreur('Choisis la date.'); op('reu.bdec', { id: id || '', x: { quoi: asoV('quoi'), mid: asoV('mid'), pour: asoV('pour'), rid: el.getAttribute('data-r'), pid: el.getAttribute('data-p') } }, 'Décision : ' + asoV('quoi')); break;
-      case 'asogdec': { const k = D.decs.find(x => x.id === id); ouvrirPanneau('<h2>' + esc(k.quoi) + '</h2><p class="petit">' + esc(k.qui) + ' · pour le ' + aDateC(k.pour) + (k.faite ? ' · faite le ' + aDateC(k.faite) : '') + '</p><div class="btns"><button class="btn ' + (k.faite ? 'contour' : 'vert') + '" data-act="asogdf" data-v="' + (k.faite ? '0' : '1') + '"' + d + '>' + (k.faite ? 'Pas encore faite' : 'C\'est fait') + '</button>' + (aTres() ? '' : '<button class="btn contour" data-act="asogdnv"' + d + '>Modifier</button><button class="btn danger" data-act="asogdsup"' + d + '>Supprimer</button>') + '</div>'); break; }
+      case 'asogdec': { const dd = dcTrouver('bur', id); if (dd) { dcPanneau(dd); break; } const k = D.decs.find(x => x.id === id); ouvrirPanneau('<h2>' + esc(k.quoi) + '</h2><p class="petit">' + esc(k.qui) + ' · pour le ' + aDateC(k.pour) + (k.faite ? ' · faite le ' + aDateC(k.faite) : '') + '</p><div class="btns"><button class="btn ' + (k.faite ? 'contour' : 'vert') + '" data-act="asogdf" data-v="' + (k.faite ? '0' : '1') + '"' + d + '>' + (k.faite ? 'Pas encore faite' : 'C\'est fait') + '</button>' + (aTres() ? '' : '<button class="btn contour" data-act="asogdnv"' + d + '>Modifier</button><button class="btn danger" data-act="asogdsup"' + d + '>Supprimer</button>') + '</div>'); break; }
       case 'asogdf': op('reu.bdecfaite', { id: id, fait: v === '1' }, 'Décision'); break;
       case 'asogdsup': if (confirm('Supprimer cette décision ?')) op('reu.bdecsuppr', { id: id }, 'Décision supprimée'); break;
       case 'asograp': asoLire('asso.rappropdf', {}); break;
@@ -6483,14 +6581,293 @@
   function aPoser(data) {
     if (data.moi && data.moi.fonction) S.dataA = Object.assign({ version: S.dataA ? S.dataA.version : '' }, data); else delete S.dataA;
     if (data.reu) S.dataR = data.reu; else delete S.dataR;
+    if (data.ag) S.dataAg = data.ag; else delete S.dataAg; // v1.26
+    if (data.confie) S.dataConf = data.confie; else delete S.dataConf;
     S.reuTest = !!data.test;
+  }
+
+  /* =====================================================================
+   * v1.26 — SUIVI DES DÉCISIONS (API asso 1.8)
+   *  Carte orange « Confié à toi » en tête de l'Accueil, fiche de la décision (où j'en suis, c'est fait),
+   *  rubrique « Décisions précédentes » remplie toute seule, relance par le président.
+   * ===================================================================== */
+  const DCL = () => S.dataConf || [];
+  const dcMoi = () => S.mode === 'asso' ? (AD() && AD().moi ? 'A:' + AD().moi.nom : '') : (S.data && S.data.user ? S.data.user.id : '');
+  function dcTrouver(src, id) {
+    const a = DCL().find(d => d.src === src && d.id === id); if (a) return a;
+    if (src === 'enc' && RD()) { const b = (RD().decisions || []).find(d => d.id === id); if (b) return Object.assign({ src: 'enc', av: [] }, b); }
+    if (src === 'bur' && AD()) { const c = (AD().decs || []).find(d => d.id === id); if (c) return Object.assign({ src: 'bur', av: [], uid: c.mid }, c); }
+    return null;
+  }
+  const dcJours = d => Math.round((dObj(d.pour) - dObj(auj())) / 864e5);
+  function dcDelai(d) {
+    if (d.faite) return ['valide', 'Faite le ' + aDateC(d.faite)];
+    const j = dcJours(d);
+    return j < 0 ? ['alerte-b', 'En retard de ' + (-j) + ' j'] : j === 0 ? ['revoir', 'Aujourd\'hui'] : ['attente', 'Dans ' + j + ' jour' + (j > 1 ? 's' : '')];
+  }
+  const dcDernier = d => (d.av || []).length ? d.av[d.av.length - 1] : null;
+  const dcQuand = le => { const p = String(le || '').split(' '); return p[0] ? aDateC(p[0]) + (p[1] ? ' à ' + p[1].replace(':', 'h') : '') : ''; };
+  const SVG_PIN = SV('<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/><path d="M12 14v7"/>'), SVG_REV = SV('<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.5"/>');
+  function dcCarte() {
+    const L = DCL().filter(d => !d.faite); if (!L.length || apercuU) return '';
+    return '<section class="dc-carte" aria-label="Décisions confiées à toi"><div class="dc-tete"><span class="dc-ic">' + SVG_PIN + '</span><div><b>Confié à toi</b><small>Reste ici jusqu\'à ce que ce soit fait</small></div><span class="dc-n">' + L.length + '</span></div>' +
+      L.map(d => { const a = dcDernier(d), dl = dcDelai(d);
+        return '<div class="dc-item"><div class="dc-l1"><b>' + esc(d.quoi) + '</b><span class="statut ' + dl[0] + ' dc-delai">' + SVG_REV + dl[1] + '</span></div><div class="petit">' + esc(d.orig) + ' · pour le ' + aDateC(d.pour) + '</div>' +
+          '<div class="dc-av">' + (a ? '<b>' + dcQuand(a.le).replace(/ à .*/, '') + ' :</b> ' + esc(a.t.length > 110 ? a.t.slice(0, 108) + '…' : a.t) : '<span class="dc-rien">Rien d\'écrit pour l\'instant</span>') + '</div>' +
+          '<button class="btn lien dc-lien" data-act="dcxouvrir" data-src="' + d.src + '" data-id="' + esc(d.id) + '">Écrire où j\'en suis ›</button></div>'; }).join('') + '</section>';
+  }
+  const dcNb = () => DCL().filter(d => !d.faite).length;
+  function dcHisto(d) {
+    const L = d.av || [];
+    return L.length ? '<div class="dc-histo">' + L.map(a => '<div class="dc-h' + (a.fin ? ' fin' : '') + '"><span class="dc-pt"></span><div><small>' + esc(dcQuand(a.le)) + ' · ' + esc(prenomInitiale(a.par)) + '</small><p>' + esc(a.t).replace(/\n/g, '<br>') + '</p></div></div>').join('') + '</div>' : '<p class="petit">Rien d\'écrit pour l\'instant.</p>';
+  }
+  function dcPanneau(d) {
+    const mien = d.uid === dcMoi(), pres = AD() ? aPres() : false, peut = !d.faite && (mien || pres), dl = dcDelai(d);
+    const gest = d.src === 'enc' ? (RD() && RD().moi.resp) : (AD() && (aPres() || aSecr()));
+    ouvrirPanneau('<h2>' + esc(d.quoi) + '</h2><div class="dc-chips"><span class="statut ' + dl[0] + '">' + dl[1] + '</span>' + (d.faite ? '' : '<span class="statut brouillon">Pour le ' + aDateC(d.pour) + '</span>') + '</div>' +
+      '<p class="petit">' + esc(d.orig || (d.src === 'enc' ? 'Réunion d\'encadrement' : 'Bureau')) + ' · confiée à ' + esc(d.qui) + '</p><h3 class="groupe-t">Où j\'en suis</h3>' + dcHisto(d) +
+      (peut ? '<div class="champ large"><label for="dcT">Ajouter un point d\'avancement</label><textarea id="dcT" rows="3" maxlength="1000" placeholder="Ce que tu as fait, ce qui reste, ce qu\'il faut décider…"></textarea></div>' + aErr +
+        '<div class="btns dc-2"><button class="btn principal" data-act="dcxenr" data-src="' + d.src + '" data-id="' + esc(d.id) + '">Enregistrer</button><button class="btn vert" data-act="dcxfait" data-src="' + d.src + '" data-id="' + esc(d.id) + '">' + SVG_OK + ' C\'est fait</button></div>' +
+        '<p class="petit">Ce que tu écris est présenté à la prochaine ' + (d.src === 'enc' ? 'réunion d\'encadrement, dans « Décisions précédentes »' : 'réunion du bureau, dans « Suivi des décisions »') + '.</p>' : '') +
+      (d.src === 'enc' && gest ? '<div class="btns-l">' + (d.faite ? '<button class="btn lien" data-act="rxdecf" data-v="0" data-id="' + esc(d.id) + '">Pas encore faite</button>' : '') + '<button class="btn lien danger" data-act="rxdecs" data-id="' + esc(d.id) + '">Supprimer</button></div>' : '') +
+      (d.src === 'bur' && gest ? '<div class="btns-l">' + (d.faite ? '<button class="btn lien" data-act="asogdf" data-v="0" data-id="' + esc(d.id) + '">Pas encore faite</button>' : '') + '<button class="btn lien" data-act="asogdnv" data-id="' + esc(d.id) + '">Modifier</button><button class="btn lien danger" data-act="asogdsup" data-id="' + esc(d.id) + '">Supprimer</button></div>' : ''));
+  }
+  function dcPanneauFait(d) {
+    ouvrirPanneau('<h2>C\'est fait ?</h2><p><b>' + esc(d.quoi) + '</b></p><div class="champ large"><label for="dcF">Ce qui a été fait <span class="petit">(conseillé)</span></label><textarea id="dcF" rows="4" maxlength="1000" placeholder="Par exemple : ce qui a été acheté, décidé, organisé…"></textarea></div>' +
+      '<div class="dc-info">' + SVG_OK + '<span>Elle sort de ton « Confié à toi ». Elle sera présentée à la prochaine réunion avec ta réponse, puis rangée dans les décisions terminées.</span></div>' +
+      '<div class="btns"><button class="btn vert" data-act="dcxfaitok" data-src="' + d.src + '" data-id="' + esc(d.id) + '">' + SVG_OK + ' Valider : c\'est fait</button><button class="btn contour" data-act="fermer">Annuler</button></div>');
+  }
+  /** Suivi d'une réunion : décisions des réunions précédentes, faites et pas encore présentées, ou en cours. */
+  function dcSuivi(L, x) {
+    return (L || []).filter(d => d.rid !== x.id && (!d.note || d.note <= x.date) && (!d.pres || d.pres === x.id)).sort((a, b) => (!!b.faite - !!a.faite) || String(a.pour).localeCompare(String(b.pour)));
+  }
+  function dcBlocSuivi(D, src, relance, rid) {
+    if (!D.length) return '<p class="petit">Aucune décision à suivre.</p>';
+    const F = D.filter(d => d.faite), E = D.filter(d => !d.faite);
+    const it = d => { const a = dcDernier(d), dl = dcDelai(d), vide = !(d.av || []).length;
+      return '<div class="dc-s"><div class="dc-l1"><b>' + esc(d.quoi) + '</b><span class="statut ' + dl[0] + '">' + (d.faite ? dl[1] : dcJours(d) < 0 ? 'En retard' : 'En cours') + '</span></div><div class="petit">' + esc(d.qui) + (d.note ? ' · décidé le ' + aDateC(d.note) : '') + (d.faite ? '' : ' · pour le ' + aDateC(d.pour)) + '</div>' +
+        '<div class="dc-rep ' + dl[0] + '">' + (a && a.t ? esc(a.t).replace(/\n/g, '<br>') + '<small>' + (d.faite ? 'Réponse du ' : 'Dernier point le ') + esc(dcQuand(a.le).replace(/ à .*/, '')) + '</small>' : '<i>' + (d.faite ? 'Pas de réponse écrite.' : 'Pas encore de point d\'avancement.') + '</i>') + '</div>' +
+        (relance && !d.faite && vide && String(d.uid || d.mid || '').slice(0, 2) !== 'A:' ? '<div class="dc-relance"><span>Rien d\'écrit' + (d.note ? ' depuis le ' + aDateC(d.note) : '') + '</span><button class="btn contour" data-act="dcxrel" data-src="' + src + '" data-id="' + esc(d.id) + '" data-rid="' + esc(rid || '') + '">' + ICO.cloche + ' Relancer ' + esc(prenomInitiale(d.qui)) + '</button></div>' : '') +
+        '<button class="btn lien" data-act="dcxouvrir" data-src="' + src + '" data-id="' + esc(d.id) + '">Voir le détail ›</button></div>'; };
+    return (F.length ? '<h4 class="dc-sec">Faites depuis la dernière réunion · ' + F.length + '</h4>' + F.map(it).join('') : '') + (E.length ? '<h4 class="dc-sec">En cours · ' + E.length + '</h4>' + E.map(it).join('') : '') +
+      '<p class="petit">Présentées à cette réunion, les décisions faites sortent du suivi. Celles en cours reviennent jusqu\'à ce qu\'elles soient faites.</p>';
+  }
+  function dcMaj(src, id, f) {
+    DCL().forEach(d => { if (d.src === src && d.id === id) f(d); });
+    if (src === 'enc' && RD()) (RD().decisions || []).forEach(d => { if (d.id === id) { d.av = d.av || []; f(d); } });
+    if (src === 'bur' && AD()) (AD().decs || []).forEach(d => { if (d.id === id) { d.av = d.av || []; f(d); } });
+  }
+  function agirDc(act, el) {
+    const src = el.getAttribute('data-src'), id = el.getAttribute('data-id'), d = dcTrouver(src, id), op = (a, o, lib) => { fermerPanneau(); ajouterOp(a, o, lib, 'asso'); };
+    const maintenant = () => { const n = new Date(); return auj() + ' ' + String(n.getHours()).padStart(2, '0') + ':' + String(n.getMinutes()).padStart(2, '0'); }, moiNom = () => S.mode === 'asso' ? AD().moi.nom : (S.data && S.data.user ? S.data.user.nom : '');
+    if (!d) { toast('Décision introuvable : actualise l\'appli.', true); return; }
+    switch (act) {
+      case 'dcxouvrir': dcPanneau(d); return;
+      case 'dcxenr': { const t = (document.getElementById('dcT') || {}).value || ''; if (!t.trim()) return asoErreur('Écris où tu en es.');
+        dcMaj(src, id, x => x.av.push({ le: maintenant(), par: moiNom(), t: t.trim() })); op('dec.avancer', { src: src, id: id, t: t.trim() }, 'Où j\'en suis : ' + d.quoi); sauver(); rendre(); toast('Point d\'avancement enregistré.'); return; }
+      case 'dcxfait': { const t = (document.getElementById('dcT') || {}).value || ''; dcPanneauFait(d); const f = document.getElementById('dcF'); if (f && t.trim()) f.value = t.trim(); return; }
+      case 'dcxfaitok': { const t = ((document.getElementById('dcF') || {}).value || '').trim();
+        dcMaj(src, id, x => { if (t) x.av.push({ le: maintenant(), par: moiNom(), t: t, fin: true }); x.faite = auj(); }); S.dataConf = DCL().filter(x => !(x.src === src && x.id === id));
+        op('dec.avancer', { src: src, id: id, t: t, fait: true }, 'C\'est fait : ' + d.quoi); sauver(); rendre(); toast('Bravo, c\'est noté !'); return; }
+      case 'dcxrel': if (confirm('Envoyer une relance (alerte sur son téléphone) à ' + d.qui + ' ?')) op('dec.relancer', { src: src, id: id, rid: el.getAttribute('data-rid') || '' }, 'Relance : ' + d.quoi); return;
+    }
+  }
+
+  /* =====================================================================
+   * v1.26 — ASSEMBLÉE GÉNÉRALE CÔTÉ MEMBRES (API asso 1.8)
+   *  Encadrants : réponse, procuration en 3 temps (demande, acceptation du porteur, signature), convocation et PV publiés.
+   *  Bureau : réponses nominatives (membres votants et JSP), relance, publication du PV.
+   *  JSP : carte sur l'accueil, réponse « je viens », ordre du jour, convocation et PV publiés.
+   * ===================================================================== */
+  const AGD = () => S.dataAg || null;
+  const SVG_OK = SV('<path d="m5 12.5 4.5 4.5L19 7.5"/>'), SVG_X = SV('<path d="M6 6l12 12M18 6 6 18"/>');
+  const agVisible = () => !!(apiOk('asso') && AGD() && AGD().votant && !apercuU && S.mode !== 'jsp');
+  const AG_ETATS = { 'Demandée': ['attente', 'Demandée'], 'Acceptée': ['revoir', 'À signer'], 'Signée': ['valide', 'Signée'], 'Papier': ['valide', 'Papier'] };
+  const agNbR = (l, r) => l.filter(m => m.rep === r).length;
+  /** Compteurs de l'assemblée pour le bureau. */
+  function agCompte(x) {
+    const M = (x.ag || {}).membres || [], J = (x.ag || {}).jsp || [];
+    const procus = M.filter(m => m.procu && (m.procu.etat === 'Signée' || m.procu.etat === 'Papier')).length, cours = M.filter(m => m.procu && (m.procu.etat === 'Demandée' || m.procu.etat === 'Acceptée')).length;
+    const pres = M.filter(m => m.rep === 'Présent' && !m.procu).length, sans = M.filter(m => !m.rep && !m.procu);
+    return { M: M, J: J, pres: pres, procus: procus, cours: cours, sans: sans, voix: pres + procus, jv: agNbR(J, 'Présent'), jn: agNbR(J, 'Absent'), js: J.filter(j => !j.rep).length };
+  }
+  /** Étapes d'une assemblée : 0 ordre du jour, 1 convocation, 2 réponses, 3 séance, 4 PV. */
+  function agEtape(x) {
+    const fait = [!!(x.points || []).length, !!x.conv, x.date < auj() || x.feuille === 'Close' || x.feuille === 'Ouverte' || x.feuille === 'Attente secrétaire', x.feuille === 'Close' || x.date < auj(), !!x.pvLe];
+    return { fait: fait, cur: fait.indexOf(false) < 0 ? 4 : fait.indexOf(false) };
+  }
+  const AG_NOMS = ['Ordre du jour', 'Convocation', 'Réponses', 'Séance', 'PV'], AG_M = ['odj', 'odj', 'rep', 'feuille', 'pv'];
+  function agEtapes(x, ici) {
+    if (x.type !== 'ag') return '';
+    const E = agEtape(x), c = ici === 'rep' ? 2 : ici === 'feuille' ? 3 : ici === 'pv' ? 4 : ici === 'odj' ? (E.fait[0] && !E.fait[1] ? 1 : 0) : E.cur;
+    return '<div class="etapes ag-et" role="list">' + AG_NOMS.map((n, i) => '<button class="etape' + (E.fait[i] && i !== c ? ' fait' : '') + (i === c ? ' on' : '') + '" role="listitem"' + (i === c ? ' aria-current="step"' : '') + ' data-act="rxvoir" data-m="' + AG_M[i] + '" data-id="' + x.id + '"><span class="etape-n">' + (E.fait[i] ? '✓' : i + 1) + '</span>' + n + '</button>').join('') + '</div>';
+  }
+  function agCarteBureau(x) {
+    const C = agCompte(x), E = agEtape(x), conv = !!x.conv;
+    return '<div class="bloc ag-carte"><div class="ag-tete"><span class="ag-date"><b>' + dObj(x.date).getDate() + '</b>' + MOIS[dObj(x.date).getMonth()].slice(0, 4).toUpperCase() + '</span><div><b>' + esc(x.titre || 'Assemblée générale ordinaire') + '</b><div class="petit">' + reuLong(x.date) + ' à ' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + '</div><div class="petit">' + reuNbPts(x) + '</div></div></div>' +
+      agEtapes(x, '') +
+      (conv ? '<div class="ag-3"><span class="ag-n vert"><b>' + C.pres + '</b>présent' + (C.pres > 1 ? 's' : '') + '</span><span class="ag-n bleu"><b>' + C.procus + '</b>procuration' + (C.procus > 1 ? 's' : '') + '</span><span class="ag-n"><b>' + C.sans.length + '</b>sans réponse</span></div>' +
+        '<div class="petit">' + C.voix + ' voix prévues sur ' + C.M.length + ' membres votants' + (C.cours ? ' (' + C.cours + ' procuration' + (C.cours > 1 ? 's' : '') + ' en cours)' : '') + ' · ' + C.jv + ' JSP annoncé' + (C.jv > 1 ? 's' : '') + '</div>' : '<p class="petit">' + (E.fait[0] ? 'Ordre du jour prêt : envoie la convocation au plus tard le ' + aDateC(x.limite) + '.' : 'Écris l\'ordre du jour, puis envoie la convocation.') + '</p>') +
+      '<div class="btns"><button class="btn principal" data-act="rxvoir" data-m="' + (conv ? 'rep' : 'odj') + '" data-id="' + x.id + '">Ouvrir l\'assemblée</button></div></div>';
+  }
+  function agAFaireBureau(x) {
+    const D = AD(), a = auj();
+    (D.reunions || []).filter(k => k.type === 'ag').forEach(k => {
+      if (k.conv && k.date >= a && k.ag && agEtape(k).cur <= 2) { const C = agCompte(k), n = C.sans.filter(m => !m.hors).length + C.cours; if (n) x('AG du ' + aDateC(k.date) + ' : ' + n + ' réponse' + (n > 1 ? 's' : '') + ' à suivre', C.sans.filter(m => !m.hors).slice(0, 3).map(m => esc(prenomInitiale(m.nom))).join(', ') + (C.cours ? (C.sans.length ? ' · ' : '') + C.cours + ' procuration' + (C.cours > 1 ? 's' : '') + ' pas encore signée' + (C.cours > 1 ? 's' : '') : '') + (C.sans.length && !C.cours ? ' sans réponse' : ''), 'rxvoir', ' data-m="rep" data-id="' + k.id + '"'); }
+      if (aPres() && k.pvLe && k.ag && !k.ag.publie) x('Publier le procès-verbal', esc(k.nom) + ' · les membres le verront dans l\'appli', 'rxvoir', ' data-m="pv" data-id="' + k.id + '"');
+    });
+  }
+  let agFiltreJ = 'Présent';
+  function reuVueRep(x) {
+    const C = agCompte(x), ouvert = agEtape(x).cur <= 2 && x.date >= auj(), puce = (r, lib, n) => '<button type="button" class="puce' + (agFiltreJ === r ? ' actif' : '') + '" aria-pressed="' + (agFiltreJ === r) + '" data-act="agmfj" data-v="' + r + '">' + lib + ' · ' + n + '</button>';
+    const chip = m => m.procu ? aBadge(AG_ETATS[m.procu.etat] ? AG_ETATS[m.procu.etat][0] : 'attente', m.procu.etat === 'Signée' ? 'Procuration signée' : m.procu.etat === 'Papier' ? 'Procuration papier' : m.procu.etat === 'Acceptée' ? 'À signer' : 'Procuration demandée') : m.rep === 'Présent' ? aBadge('valide', 'Présent') : m.rep === 'Absent' ? aBadge('alerte-b', 'Absent') : aBadge('brouillon', 'Sans réponse');
+    const sous = m => [m.procu ? (m.procu.etat === 'Signée' || m.procu.etat === 'Papier' ? 'Absent · vote par ' : m.procu.etat === 'Acceptée' ? 'Absent · ' + '' : 'Absent · demandée à ') + esc(m.procu.nomA) + (m.procu.etat === 'Acceptée' ? ' a accepté, signature attendue' : '') : '', m.porte ? 'Porte ' + m.porte + ' procuration' + (m.porte > 1 ? 's' : '') : '', m.hors ? 'N\'utilise pas l\'appli : à prévenir directement' : '', m.rep && m.le ? 'Répondu le ' + aDateC(m.le) : ''].filter(Boolean).join(' · ');
+    const J = C.J.filter(j => agFiltreJ === '' ? !j.rep : j.rep === agFiltreJ);
+    return '<button class="btn lien" data-act="asoretour">‹ Réunions</button>' + agEtapes(x, 'rep') +
+      '<div class="bloc"><div class="bloc-tete"><h3>Voix prévues</h3><span class="petit">' + C.M.length + ' membres votants</span></div><div class="aso-gros">' + C.voix + ' <span class="petit">= ' + C.pres + ' présent' + (C.pres > 1 ? 's' : '') + ' + ' + C.procus + ' procuration' + (C.procus > 1 ? 's' : '') + '</span></div>' +
+      '<span class="aso-jauge ag-jauge"><span style="width:' + (C.M.length ? C.pres / C.M.length * 100 : 0) + '%"></span><span class="bleu" style="width:' + (C.M.length ? C.procus / C.M.length * 100 : 0) + '%"></span></span>' +
+      '<p class="petit">' + (x.conv ? 'Convocation envoyée le ' + aDateC(x.conv) + '. ' : 'Convocation pas encore envoyée : les membres ne voient pas encore l\'assemblée. ') + 'Les réponses arrivent depuis l\'appli ; seules les procurations signées comptent. Le jour J, la feuille d\'émargement fait foi.</p></div>' +
+      '<h3 class="groupe-t">Membres votants</h3><div class="bloc">' + C.M.map(m => aLigne(esc(m.nom), sous(m), chip(m))).join('') +
+      (ouvert && x.conv && C.sans.some(m => !m.hors) && !aTres() ? '<div class="btns"><button class="btn principal" data-act="agmrelance" data-id="' + x.id + '">' + ICO.cloche + ' Relancer les ' + C.sans.filter(m => !m.hors).length + ' sans réponse</button></div>' : '') + '</div>' +
+      '<h3 class="groupe-t">JSP · sans droit de vote</h3><div class="bloc"><div class="filtres" role="group">' + puce('Présent', 'Viennent', C.jv) + puce('Absent', 'Non', C.jn) + puce('', 'Sans réponse', C.js) + '</div>' +
+      (J.length ? J.map(j => '<div class="ag-j"><span class="niv-bande ' + nivClasse(j.niveau) + '"></span><b>' + esc(j.nom) + '</b><span class="petit">' + esc(j.niveau) + '</span></div>').join('') : '<p class="petit">Personne dans cette liste.</p>') + '</div>';
+  }
+  /** Bloc « publier aux membres » sous le procès-verbal (président). */
+  function agBlocPublier(x) {
+    if (x.type !== 'ag' || !x.pvLe || !x.ag) return '';
+    const pub = x.ag.publie;
+    if (pub) return '<div class="bloc"><div class="bloc-tete"><h3>Publication aux membres</h3>' + aBadge('valide', 'Publié le ' + aDateC(pub)) + '</div><p class="petit">Les encadrants et les JSP le voient dans l\'appli' + (x.ag.publiePar ? ' (publié par ' + esc(x.ag.publiePar) + ')' : '') + '.</p>' + (aPres() ? '<div class="btns"><button class="btn contour" data-act="agmpublier" data-q="retirer" data-id="' + x.id + '">Retirer la publication</button></div>' : '') + '</div>';
+    if (!aPres()) return '<div class="bloc"><h3>Publication aux membres</h3><p class="petit">Le président publie le PV une fois relu et signé.</p></div>';
+    return '<div class="bloc"><div class="bloc-tete"><h3>Publier aux membres</h3>' + aBadge('revoir', 'Pas encore publié') + '</div>' +
+      '<div class="champ large cases"><label><input type="checkbox" id="agRelu"> Je l\'ai relu</label><label><input type="checkbox" id="agSigne"> Il est signé par le président et la secrétaire</label></div>' +
+      '<p class="petit">' + ((x.ag.membres || []).length) + ' encadrants le verront dans l\'appli, avec une alerte sur leur téléphone ; les JSP dans leur Espace JSP.</p>' +
+      '<div class="btns"><button class="btn principal" data-act="agmpublier" data-id="' + x.id + '">' + ICO.envoi + ' Publier aux membres</button></div></div>';
+  }
+
+  /* ----- Encadrant ----- */
+  function agQuoi() { const G = AGD(); return G && G.prochaine ? G.prochaine : null; }
+  function agAFaireSection(add) {
+    if (!agVisible()) return; const P = agQuoi(); if (!P || P.ouverte) return;
+    (P.recues || []).filter(r => r.etat === 'Demandée').forEach(r => add('orange', '🗳️', esc(r.nomDe) + ' te demande de voter à sa place à l\'assemblée du ' + aDateC(P.date) + '.', 'agmouvrir'));
+    if (P.maProcu && P.maProcu.etat === 'Acceptée') add('orange', '✍️', esc(P.maProcu.nomA) + ' a accepté ta procuration : signe-la pour qu\'elle compte.', 'agmouvrir');
+    if (!P.rep && !P.maProcu && !P.papier) add('orange', '🏛️', 'Assemblée générale du ' + aDateC(P.date) + ' : dis si tu viens.', 'agmouvrir');
+  }
+  function agCarteSection() {
+    if (!agVisible()) return ''; const P = agQuoi(); if (!P) return '';
+    const etat = P.papier ? 'Procuration papier à ' + esc(P.papier) : P.maProcu ? (P.maProcu.etat === 'Signée' ? 'Procuration signée : ' + esc(P.maProcu.nomA) + ' vote pour toi' : P.maProcu.etat === 'Acceptée' ? 'Procuration à signer' : 'Procuration demandée à ' + esc(P.maProcu.nomA)) : P.rep === 'Présent' ? 'Tu viens' : P.rep === 'Absent' ? 'Tu seras absent(e)' : 'Pas encore répondu';
+    return '<button class="bloc aso-bloc" data-act="agmouvrir"><span class="bloc-tete"><b>Assemblée générale</b><span class="aso-f" aria-hidden="true">›</span></span><span class="petit">' + reuLong(P.date) + ' à ' + esc(P.heure) + '<br>' + etat + '</span></button>';
+  }
+  function rendreAg() {
+    clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
+    const y = window.scrollY;
+    app.innerHTML = '<div class="haut" id="haut">' + entete('Assemblée générale', moi().nom + ' · membre votant', basculeEnc(), 'as') + '<button class="etat" id="etat" data-act="actualiser"></button></div><main>' + agVueMembre() + '</main>' +
+      '<nav class="nav"><button data-act="agmsection"><span class="ico">' + ICO.accueil + '</span>Accueil</button>' + (reuVisible() ? '<button data-act="rxouvrir"><span class="ico">' + ICO.reunion + '</span>Réunions</button>' : '') + '<button class="actif" data-act="agmouvrir"><span class="ico">' + ICO.asso + '</span>Assemblée</button></nav>';
+    window.scrollTo(0, y); majEtat(); majHaut();
+  }
+  const agEnvoi = a => S.outbox.some(o => o.module === 'asso' && o.action === a);
+  function agVueMembre() {
+    const G = AGD(), P = agQuoi(), pdf = (act, id, q, t, s) => '<div class="ag-doc"><span class="ligne-ic">' + ICO.doc + '</span><span class="ligne-t"><b>' + t + '</b><small>' + s + '</small></span><button class="btn contour" data-act="' + act + '" data-id="' + id + '" data-q="' + q + '" aria-label="Télécharger ' + esc(t) + '">PDF</button></div>';
+    let h = '';
+    if (!P) h += '<div class="bloc"><h3>Prochaine assemblée</h3><p class="petit">Aucune assemblée convoquée pour le moment. Tu recevras une alerte avec la convocation.</p></div>';
+    else {
+      const ferme = P.ouverte, choix = (r, ico, lib) => '<button class="ag-choix' + (P.rep === r && !(r === 'Absent' && (P.maProcu || P.papier)) ? ' on' : '') + '" data-act="agmrep" data-v="' + r + '" data-id="' + P.id + '"' + (ferme ? ' disabled' : '') + '>' + ico + lib + '</button>';
+      h += '<div class="bloc ag-carte"><div class="ag-tete"><span class="ag-date"><b>' + dObj(P.date).getDate() + '</b>' + MOIS[dObj(P.date).getMonth()].slice(0, 4).toUpperCase() + '</span><div><b>' + esc(P.nom) + '</b><div class="petit">' + esc(P.heure) + (P.lieu ? ' · ' + esc(P.lieu) : '') + '</div><div class="petit">Convocation reçue le ' + aDateC(P.conv) + '</div></div></div></div>';
+      h += '<div class="bloc"><h3>Ta réponse</h3>' + (ferme ? '<p class="petit">La séance a commencé : les réponses sont closes.</p>' : '') +
+        '<div class="ag-choix3">' + choix('Présent', SVG_OK, 'Je viens') + choix('Absent', SVG_X, 'Absent(e)') + '<button class="ag-choix' + (P.maProcu || P.papier ? ' on' : '') + '" data-act="agmprocu" data-id="' + P.id + '"' + (ferme || P.maProcu || P.papier ? ' disabled' : '') + '>' + ICO.main + 'Procuration</button></div>' +
+        (agEnvoi('ag.repondre') ? '<p class="petit">⏳ Réponse en cours d\'envoi…</p>' : '') + agBlocMaProcu(P, ferme) + '<p class="petit">Tu peux changer jusqu\'au début de la séance. Absent(e), tu peux confier ton vote à un membre votant qui vient : il accepte, puis tu signes.</p></div>';
+      (P.recues || []).forEach(r => { h += '<div class="bloc ag-recue"><div class="bloc-tete"><h3>Procuration de ' + esc(r.nomDe) + '</h3>' + aBadge(AG_ETATS[r.etat][0], r.etat === 'Acceptée' ? 'Acceptée' : AG_ETATS[r.etat][1]) + '</div>' +
+        (r.etat === 'Demandée' ? '<p>' + esc(r.nomDe) + ' ne peut pas venir et te demande de voter à sa place.</p>' + (ferme ? '' : '<div class="btns"><button class="btn contour" data-act="agmprep" data-q="non" data-id="' + r.id + '">Refuser</button><button class="btn principal" data-act="agmprep" data-q="oui" data-id="' + r.id + '">Accepter</button></div>') :
+          r.etat === 'Acceptée' ? '<p class="petit">Tu as accepté. ' + esc(r.nomDe) + ' doit encore signer sa procuration.</p>' : '<p>Tu voteras pour ' + esc(r.nomDe) + '. <b>Signe la feuille d\'émargement le jour J</b> pour que sa voix compte.</p>') +
+        (!ferme && r.etat !== 'Demandée' ? '<div class="btns-l"><button class="btn lien" data-act="agmretirer" data-q="porteur" data-id="' + r.id + '">Je ne peux plus la porter</button></div>' : '') + '</div>'; });
+      h += '<div class="bloc"><div class="bloc-tete"><h3>Ordre du jour</h3><span class="petit">' + P.points.length + ' point' + (P.points.length > 1 ? 's' : '') + '</span></div><ol class="ag-odj">' + P.points.map(p => '<li><span>' + esc(p.titre) + '</span>' + (p.vote ? aBadge('attente', 'Vote') : '') + '</li>').join('') + '</ol>' +
+        pdf('agmdoc', P.id, 'conv', 'Convocation et ordre du jour', 'PDF · avec le modèle de procuration papier') + '</div>';
+    }
+    const pvs = (G && G.pvs) || [];
+    h += '<h3 class="groupe-t">Procès-verbaux des assemblées</h3><div class="bloc">' + (pvs.length ? pvs.map(v => pdf('agmdoc', v.id, 'pv', esc(v.nom.replace(/^Assemblée générale du /, 'AG du ')), 'Publié le ' + aDateC(v.publie))).join('') : '<p class="petit">Les procès-verbaux apparaissent ici quand le président les publie.</p>') + '</div>';
+    return h + '<p class="petit" style="text-align:center">Les JSP sont invités à l\'assemblée, sans droit de vote.</p>';
+  }
+  function agBlocMaProcu(P, ferme) {
+    if (P.papier) return '<div class="ag-procu"><b>Procuration papier</b><span class="petit">Le bureau a noté ta procuration à ' + esc(P.papier) + '.</span></div>';
+    const p = P.maProcu; if (!p) return '';
+    const et = p.etat === 'Demandée' ? 0 : p.etat === 'Acceptée' ? 1 : 2;
+    return '<div class="ag-procu"><div class="ag-p3">' + ['Demande', 'Acceptée', 'Signée'].map((t, i) => '<span class="' + (i < et || et === 2 ? 'fait' : i === et ? 'cur' : '') + '"><b>' + (i < et || et === 2 ? '✓' : i + 1) + '</b>' + t + '</span>').join('') + '</div>' +
+      (p.etat === 'Demandée' ? '<p>En attente de la réponse de <b>' + esc(p.nomA) + '</b>.</p>' : p.etat === 'Acceptée' ? '<p><b>' + esc(p.nomA) + '</b> a accepté' + (p.repLe ? ' le ' + esc(p.repLe) : '') + '. Signe ta procuration pour qu\'elle compte.</p>' + (ferme ? '' : '<div class="btns"><button class="btn principal" data-act="agmsigner" data-id="' + p.id + '">' + ICO.crayon + ' Signer ma procuration</button></div>') : '<p>Signée le ' + esc(p.sigLe) + ' : <b>' + esc(p.nomA) + '</b> votera pour toi.</p>') +
+      (ferme ? '' : '<div class="btns-l"><button class="btn lien" data-act="agmretirer" data-id="' + p.id + '">Retirer ma procuration</button></div>') + '</div>';
+  }
+  function agPanProcu(P) {
+    const L = (P.porteurs || []).slice().sort((a, b) => (a.hors || a.absent || a.n >= 2) - (b.hors || b.absent || b.n >= 2) || a.nom.localeCompare(b.nom, 'fr'));
+    ouvrirPanneau('<h2>Donner procuration</h2><p>Tu ne peux pas venir le ' + aDateC(P.date) + ' : choisis le membre votant qui votera pour toi. Chacun peut en porter <b>2 au plus</b> (statuts). Il devra accepter, puis tu signeras.</p>' +
+      '<form id="fAso" class="ag-porteurs" onsubmit="return false">' + L.map(a => { const non = a.hors ? 'N\'utilise pas l\'appli : procuration papier' : a.absent ? 'Sera absent(e)' : a.n >= 2 ? 'Porte déjà 2 procurations' : '';
+        return '<label class="ag-porteur' + (non ? ' off' : '') + '"><input type="radio" name="a" value="' + esc(a.id) + '"' + (non ? ' disabled' : '') + '><span class="av">' + esc(initiales(a.nom)) + '</span><span class="ligne-t"><b>' + esc(a.nom) + '</b>' + (non ? '<small>' + non + '</small>' : '') + '</span><span class="statut ' + (a.n ? 'attente' : 'brouillon') + '">' + a.n + ' / 2</span></label>'; }).join('') + '</form>' +
+      aErr + '<div class="btns"><button class="btn principal" data-act="agmprocuok" data-id="' + P.id + '">' + ICO.main + ' Envoyer la demande</button><button class="btn contour" data-act="fermer">Annuler</button></div>' +
+      '<p class="petit">Le membre choisi reçoit une alerte. Dès qu\'il accepte, tu signes ta procuration dans l\'appli : elle compte alors comme la procuration papier.</p>');
+  }
+  function agPanSigner(p, P) {
+    ouvrirPanneau('<h2>Signer ma procuration</h2><div class="ag-p3">' + ['Demande', 'Acceptée', 'Signée'].map((t, i) => '<span class="' + (i < 2 ? 'fait' : 'cur') + '"><b>' + (i < 2 ? '✓' : 3) + '</b>' + t + '</span>').join('') + '</div>' +
+      '<div class="ag-texte">Je soussigné(e) <b>' + esc(moi().nom) + '</b>, membre votant, donne pouvoir à <b>' + esc(p.nomA) + '</b> pour me représenter et voter en mon nom à l\'assemblée générale de l\'association du <b>' + reuLong(P.date) + '</b>.</div>' +
+      '<div class="bloc-tete"><b>Ta signature</b><button class="btn lien" data-act="agmeffacer">Effacer</button></div>' + emCadre('agSig', 'Cadre de signature de la procuration') + '<p class="petit">Signe avec le doigt dans le cadre.</p>' + aErr +
+      '<div class="btns"><button class="btn principal" data-act="agmsignerok" data-id="' + p.id + '">' + ICO.crayon + ' Signer et valider</button><button class="btn contour" data-act="fermer">Annuler</button></div>' +
+      '<p class="petit">Signée, elle compte comme la procuration papier : elle est jointe au procès-verbal avec la feuille de présence.</p>');
+    emBrancher('agSig');
+  }
+  async function agirAg(act, el) {
+    const id = el.getAttribute('data-id'), v = el.getAttribute('data-v'), q = el.getAttribute('data-q'), op = (a, d, lib) => { fermerPanneau(); ajouterOp(a, d, lib, 'asso'); }, haut = () => { sauver(); rendre(); window.scrollTo(0, 0); };
+    const P = agQuoi();
+    switch (act) {
+      case 'agmouvrir': fermerPanneau(); if (S.mode === 'asso' || !agVisible()) { toast('Réservé aux membres votants.', true); return; } S.espaceEnc = 'ag'; haut(); return;
+      case 'agmsection': S.espaceEnc = 'section'; vue = S.vue = 'accueil'; haut(); return;
+      case 'agmrep': if (!P) return; if (v === 'Absent' && (P.recues || []).length && !confirm('Tu portes ' + (P.recues.length > 1 ? P.recues.length + ' procurations' : 'la procuration de ' + P.recues[0].nomDe) + ' : absent(e), tu les rends et leurs auteurs sont prévenus. Continuer ?')) return; if (v === 'Absent') P.recues = []; P.rep = v; op('ag.repondre', { id: id, rep: v }, v === 'Présent' ? 'Réponse à l\'AG : je viens' : 'Réponse à l\'AG : absent(e)'); if (v === 'Présent' && P.maProcu) P.maProcu = null; rendre(); return;
+      case 'agmprocu': if (P) agPanProcu(P); return;
+      case 'agmprocuok': { const f = document.getElementById('fAso'), c = f && f.querySelector('input[name="a"]:checked'); if (!c) return asoErreur('Choisis le membre qui votera pour toi.');
+        const b = P.porteurs.find(k => k.id === c.value); P.rep = 'Absent'; P.maProcu = { id: '', a: b.id, nomA: b.nom, etat: 'Demandée' }; op('ag.procu', { id: id, a: b.id }, 'Procuration demandée à ' + b.nom); rendre(); return; }
+      case 'agmprep': { const r = (P.recues || []).find(k => k.id === id); if (!r) return; if (q === 'non' && !confirm('Refuser de porter la procuration de ' + r.nomDe + ' ?')) return; r.etat = q === 'oui' ? 'Acceptée' : 'Refusée'; if (q === 'oui') P.rep = 'Présent'; if (q !== 'oui') P.recues = P.recues.filter(k => k.id !== id);
+        op('ag.procurep', { pid: id, oui: q === 'oui' }, (q === 'oui' ? 'Procuration acceptée : ' : 'Procuration refusée : ') + r.nomDe); rendre(); return; }
+      case 'agmsigner': if (P && P.maProcu && P.maProcu.id === id) agPanSigner(P.maProcu, P); return;
+      case 'agmeffacer': emEffacer('agSig'); return;
+      case 'agmsignerok': { const png = emImage('agSig'); if (!png) return asoErreur('Signe dans le cadre avant de valider.'); P.maProcu.etat = 'Signée'; P.maProcu.sigLe = 'à l\'instant'; op('ag.procusigner', { pid: id, png: png }, 'Procuration signée'); toast('Merci, ta procuration est signée.'); rendre(); return; }
+      case 'agmretirer': if (!confirm(q === 'porteur' ? 'Tu ne pourras plus voter pour ce membre. Continuer ?' : 'Retirer ta procuration ?')) return;
+        if (q === 'porteur') P.recues = (P.recues || []).filter(k => k.id !== id); else P.maProcu = null; op('ag.procuretirer', { pid: id }, q === 'porteur' ? 'Procuration rendue' : 'Procuration retirée'); rendre(); return;
+      case 'agmdoc': if (!navigator.onLine) { toast('Il faut du réseau pour télécharger le PDF.', true); return; } asoLire('ag.doc', { id: id, quoi: q }); return;
+      case 'agmfj': agFiltreJ = v || ''; rendre(); return;
+      case 'agmrelance': if (confirm('Envoyer un rappel (alerte sur le téléphone) aux membres votants qui n\'ont pas répondu ?')) op('ag.relancer', { id: id }, 'Relance des réponses à l\'AG'); return;
+      case 'agmpublier': { if (q === 'retirer') { if (confirm('Retirer le procès-verbal : les membres ne le verront plus ?')) op('ag.publier', { id: id, retirer: true }, 'PV retiré'); return; }
+        const r1 = document.getElementById('agRelu'), r2 = document.getElementById('agSigne'); if (!(r1 && r1.checked && r2 && r2.checked)) { toast('Coche d\'abord les deux cases : relu et signé.', true); return; }
+        if (confirm('Publier le procès-verbal aux encadrants et aux JSP ?')) op('ag.publier', { id: id }, 'Publication du PV'); return; }
+      /* ----- JSP ----- */
+      case 'agjouvrir': espaceVue = 'ag'; sauver(); rendreEspace(); window.scrollTo(0, 0); return;
+      case 'agjrep': {
+        if (!navigator.onLine) { toast('Il faut du réseau pour répondre.', true); return; }
+        el.disabled = true; try { const r = await appel('jsp.repondre', { id: id, rep: v }, 'asso'); if (r.ok) { S.jspAg = r.ag; sauver(); toast(r.message); } else toast(r.erreur, true); } catch (e) { toast(e.message, true); }
+        rendreEspace(); return; }
+      case 'agjdoc': if (!navigator.onLine) { toast('Il faut du réseau pour télécharger le PDF.', true); return; } asoLire('jsp.doc', { id: id, quoi: q }); return;
+    }
+  }
+
+  /* ----- Espace JSP ----- */
+  function agjCarte() {
+    const G = S.jspAg, P = G && G.prochaine; if (!P) return '';
+    return '<div class="bloc ag-carte ag-jsp"><div class="ag-tete"><span class="ag-date"><b>' + dObj(P.date).getDate() + '</b>' + MOIS[dObj(P.date).getMonth()].slice(0, 4).toUpperCase() + '</span><div><b>Tu es invité(e) à l\'assemblée générale</b><div class="petit">' + reuLong(P.date) + ' à ' + esc(P.heure) + (P.lieu ? ' · ' + esc(P.lieu) : '') + '</div></div></div>' +
+      '<p>L\'association des JSP fait le bilan de l\'année. Tu y assistes sans voter. Montre la convocation à tes parents.</p>' + agjBoutons(P) +
+      '<button class="btn lien" data-act="agjouvrir">Ordre du jour et convocation ›</button></div>';
+  }
+  const agjBoutons = P => P.ouverte ? '<p class="petit">' + (P.rep === 'Présent' ? '✓ Tu as répondu : je viens.' : P.rep === 'Absent' ? 'Tu as répondu : je ne viens pas.' : 'Les réponses sont closes.') + '</p>' : '<div class="ag-choix2"><button class="btn ' + (P.rep === 'Présent' ? 'vert' : 'contour') + '" data-act="agjrep" data-v="Présent" data-id="' + P.id + '">' + SVG_OK + ' Je viens</button><button class="btn ' + (P.rep === 'Absent' ? 'principal' : 'contour') + '" data-act="agjrep" data-v="Absent" data-id="' + P.id + '">Je ne viens pas</button></div>';
+  function agjVue() {
+    const G = S.jspAg || {}, P = G.prochaine, pvs = G.pvs || [], pdf = (id, q, t, s) => '<div class="ag-doc"><span class="ligne-ic">' + ICO.doc + '</span><span class="ligne-t"><b>' + t + '</b><small>' + s + '</small></span><button class="btn contour" data-act="agjdoc" data-id="' + id + '" data-q="' + q + '" aria-label="Télécharger ' + esc(t) + '">PDF</button></div>';
+    return '<button class="btn lien" data-act="evue" data-v="accueil">‹ Accueil</button>' + (P ? '<div class="bloc ag-carte"><div class="ag-tete"><span class="ag-date"><b>' + dObj(P.date).getDate() + '</b>' + MOIS[dObj(P.date).getMonth()].slice(0, 4).toUpperCase() + '</span><div><b>Assemblée générale de l\'association</b><div class="petit">' + reuLong(P.date) + ' à ' + esc(P.heure) + '</div>' + (P.lieu ? '<div class="petit">' + esc(P.lieu) + '</div>' : '') + '</div></div>' + agjBoutons(P) + '</div>' +
+      '<div class="bloc"><h3>Ordre du jour</h3><ol class="ag-odj">' + P.points.map(p => '<li><span>' + esc(p.titre) + '</span></li>').join('') + '</ol></div>' : '<div class="bloc"><h3>Assemblée générale</h3><p class="petit">Pas d\'assemblée prévue pour le moment.</p></div>') +
+      '<div class="bloc"><h3>Documents</h3>' + (P ? pdf(P.id, 'conv', 'Convocation', 'À montrer à tes parents') : '') + pvs.map(v => pdf(v.id, 'pv', 'Procès-verbal ' + esc(v.nom.replace(/^Assemblée générale du /, 'de l\'AG du ')), 'Ce qui a été décidé')).join('') + (P || pvs.length ? '' : '<p class="petit">Aucun document pour le moment.</p>') + '</div>' +
+      '<div class="bloc ag-aide"><b>Une assemblée générale ?</b> Une fois par an, les membres de l\'association écoutent le bilan, votent les comptes et élisent le bureau. Les JSP y sont les bienvenus.</div>';
+  }
+  async function agjSync() {
+    if (!apiOk('asso') || S.mode !== 'jsp' || apercu) return;
+    try { const r = await appel('jsp.ag', null, 'asso'); if (r.ok) { S.jspAg = r.ag; sauver(); } } catch (e) { }
   }
 
   /* ---------- Entrée dans l'accueil de Section ---------- */
   function reuCarte() {
     if (!reuVisible()) return '';
     const R = RD(), x = R.liste.find(k => k.id === R.prochaine), m = R.decisions.filter(d => !d.faite && reuMienne(d)), prop = respX(x) ? R.points.filter(p => p.rid === x.id && p.etat === 'Proposé').length : 0;
-    return gFraisCarte() + '<button class="bloc aso-bloc" data-act="rxouvrir"><span class="bloc-tete"><b>Réunions d\'encadrement</b><span class="aso-f" aria-hidden="true">›</span></span><span class="petit">' + (x ? reuLong(x.date) + ' à ' + esc(x.heure) : 'Aucune réunion prévue') + (prop ? ' · ' + prop + ' point' + (prop > 1 ? 's' : '') + ' à trier' : '') + (m.length ? '<br>' + m.length + ' décision' + (m.length > 1 ? 's' : '') + ' à ta charge' : '') + '</span></button>';
+    return gFraisCarte() + '<button class="bloc aso-bloc" data-act="rxouvrir"><span class="bloc-tete"><b>Réunions d\'encadrement</b><span class="aso-f" aria-hidden="true">›</span></span><span class="petit">' + (x ? reuLong(x.date) + ' à ' + esc(x.heure) : 'Aucune réunion prévue') + (prop ? ' · ' + prop + ' point' + (prop > 1 ? 's' : '') + ' à trier' : '') + '</span>' + (m.length ? '<span class="dc-puce">' + SVG_PIN + m.length + ' décision' + (m.length > 1 ? 's' : '') + ' confiée' + (m.length > 1 ? 's' : '') + ' à toi</span>' : '') + '</button>';
   }
   function rendreReu() {
     clearInterval(mcTimer); mcTimer = null; clearInterval(evTimer); evTimer = null;
@@ -6533,10 +6910,10 @@
   const reuTitreRub = i => (i + 1) + '. ' + (i === 3 && RD().cours ? 'Cours de ' + RD().cours.nom : RD().rubriques[i]);
   function reuVuePrep(x) {
     const R = RD(), resp = respX(x), prop = R.points.filter(p => p.rid === x.id && p.etat === 'Proposé'), rep = R.points.filter(p => p.rid === x.id && p.etat === 'Reporté');
-    const dec = R.decisions.filter(d => !d.faite && d.rid !== x.id);
+    const dec = dcSuivi(R.decisions, x); // v1.26 : faites depuis (avec la réponse) et en cours
     return reuRetour + '<div class="bloc"><div class="aso-gros" style="font-size:22px">' + reuLong(x.date) + '</div><div class="petit">' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + (x.odj ? ' · ordre du jour envoyé le ' + aDateC(x.odj) : '') + '</div>' + (resp ? '<div class="btns-l"><button class="btn lien" data-act="rxmodif" data-id="' + x.id + '">Changer la date</button><button class="btn lien" data-act="rxannul" data-id="' + x.id + '">Annuler la réunion</button></div>' : '') + '</div>' + reuEtapes(x) + (resp ? reuBlocPrep(x) : reuBlocDemande(x)) +
       (resp && prop.length ? '<div class="bloc"><h3>Points proposés (' + prop.length + ')</h3>' + prop.map(p => '<div class="rx-prop"><b>' + esc(p.titre) + '</b><span class="petit">' + esc(p.par) + ' · ' + esc(R.rubriques[p.rub]) + (p.prive ? ' · 🔒 privé' : '') + (p.detail ? '<br>' + esc(p.detail) : '') + '</span><div class="btns"><button class="btn principal" data-act="rxetat" data-e="Retenu" data-id="' + p.id + '">Ajouter</button><button class="btn contour" data-act="rxetat" data-e="Reporté" data-id="' + p.id + '">Reporter</button></div></div>').join('') + '</div>' : '') +
-      R.rubriques.map((t, i) => { const pts = reuPoints(x, i), c = (i === 0 ? dec.map(reuLigneDec).join('') : '') + (i === 3 && x.id === R.prochaine ? reuCours() : '') + pts.map(reuPt).join(''); return '<div class="bloc"><h3>' + reuTitreRub(i) + '</h3>' + (c || '<p class="petit">' + (i === 4 ? 'Tour de table en fin de réunion.' : 'Aucun point pour le moment.') + '</p>') + '</div>'; }).join('') +
+      R.rubriques.map((t, i) => { const pts = reuPoints(x, i), c = (i === 0 ? dcBlocSuivi(dec, 'enc', resp, x.id) : '') + (i === 3 && x.id === R.prochaine ? reuCours() : '') + pts.map(reuPt).join(''); return '<div class="bloc"><h3>' + reuTitreRub(i) + '</h3>' + (c || '<p class="petit">' + (i === 4 ? 'Tour de table en fin de réunion.' : 'Aucun point pour le moment.') + '</p>') + '</div>'; }).join('') +
       (rep.length ? '<div class="bloc"><h3>Reportés à la réunion suivante</h3>' + rep.map(reuPt).join('') + '</div>' : '') +
       '<div class="btns"><button class="btn contour" data-act="rxpoint" data-id="' + x.id + '">' + (resp ? 'Ajouter un point' : 'Proposer un point') + '</button>' + (resp ? '<button class="btn contour" data-act="rxodj" data-id="' + x.id + '">Envoyer l\'ordre du jour</button><button class="btn contour" data-act="rxvoir" data-m="feuille" data-id="' + x.id + '">Feuille d\'émargement</button><button class="btn principal" data-act="rxvoir" data-m="seance" data-id="' + x.id + '">Démarrer la réunion</button>' : '') + '</div>';
   }
@@ -6578,9 +6955,9 @@
   function reuVueSeance(x) {
     const R = RD(), resp = respX(x), fin = x.statut === 'Terminée', n = reuNotes(x), pres = (x.signes || []).filter(s => s.cat === 'enc').length || x.nb || 0;
     return reuRetour + reuEtapes(x) + (resp && !fin ? reuChrono(x) : '') + '<div class="bloc"><div class="aso-gros" style="font-size:22px">' + reuLong(x.date) + '</div><div class="petit">' + (pres ? pres + ' présent' + (pres > 1 ? 's' : '') + ', d\'après la feuille d\'émargement' : 'Personne n\'a encore signé la feuille') + '</div><div class="btns">' + (x.aPdfC ? '<button class="btn principal" data-act="rxpdf" data-q="cr" data-id="' + x.id + '">Compte rendu PDF</button>' : '') + (resp ? '<button class="btn contour" data-act="rxvoir" data-m="feuille" data-id="' + x.id + '">Feuille d\'émargement</button>' : '') + '</div></div>' +
-      R.rubriques.map((t, i) => { const pts = reuPoints(x, i), dec = R.decisions.filter(d => d.rid === x.id && d.rub === i), av = i === 0 && !fin ? R.decisions.filter(d => !d.faite && d.rid !== x.id) : [];
+      R.rubriques.map((t, i) => { const pts = reuPoints(x, i), dec = R.decisions.filter(d => d.rid === x.id && d.rub === i), av = i === 0 ? dcSuivi(R.decisions, x) : [];
         const hr = ((x.horaires || {}).rubs || {})[i];
-        return '<div class="bloc rx-rub' + ((x.horaires || {}).cours === i && !(x.horaires || {}).fin ? ' en-cours' : '') + '"><div class="bloc-tete"><h3>' + (fin && i === 3 ? '4. Cours à venir' : reuTitreRub(i)) + '</h3>' + (hr ? '<span class="statut valide">' + esc(hr) + '</span>' : resp && !fin && (x.horaires || {}).debut ? '<button class="btn lien" data-act="rxhoraire" data-q="rub" data-r="' + i + '" data-id="' + x.id + '">Commencer cette partie</button>' : '') + '</div><div>' + av.map(reuLigneDec).join('') + (i === 3 && !fin && x.id === R.prochaine ? reuCours() : '') + pts.map(reuPt).join('') + (dec.length ? '<h4 class="ev-h">Décisions</h4>' + dec.map(reuLigneDec).join('') : '') + (resp ? '<button class="btn lien" data-act="rxdecnv" data-r="' + i + '" data-id="' + x.id + '">＋ Noter une décision</button>' : '') + '</div><div>' +
+        return '<div class="bloc rx-rub' + ((x.horaires || {}).cours === i && !(x.horaires || {}).fin ? ' en-cours' : '') + '"><div class="bloc-tete"><h3>' + (fin && i === 3 ? '4. Cours à venir' : reuTitreRub(i)) + '</h3>' + (hr ? '<span class="statut valide">' + esc(hr) + '</span>' : resp && !fin && (x.horaires || {}).debut ? '<button class="btn lien" data-act="rxhoraire" data-q="rub" data-r="' + i + '" data-id="' + x.id + '">Commencer cette partie</button>' : '') + '</div><div>' + (i === 0 ? dcBlocSuivi(av, 'enc', resp && !fin, x.id) : '') + (i === 3 && !fin && x.id === R.prochaine ? reuCours() : '') + pts.map(reuPt).join('') + (dec.length ? '<h4 class="ev-h">Décisions</h4>' + dec.map(reuLigneDec).join('') : '') + (resp ? '<button class="btn lien" data-act="rxdecnv" data-r="' + i + '" data-id="' + x.id + '">＋ Noter une décision</button>' : '') + '</div><div>' +
           (resp ? '<div class="champ" style="margin-top:10px"><label for="rxn' + i + '">Ce qu\'on a dit</label><textarea id="rxn' + i + '" data-rxn="' + i + '" data-id="' + x.id + '" maxlength="4000" placeholder="Quelques lignes suffisent">' + esc(n[i] || '') + '</textarea></div>' : '<p>' + (n[i] ? esc(n[i]).replace(/\n/g, '<br>') : '<span class="petit">Rien à signaler.</span>') + '</p>') +
           '</div></div>'; }).join('') +
       (resp ? '<div class="btns"><button class="btn principal" data-act="rxfin" data-id="' + x.id + '">' + (fin ? 'Mettre à jour le compte rendu' : 'Terminer et faire le compte rendu') + '</button></div><p class="petit">Tes notes s\'enregistrent toutes seules et suivent sur tes autres appareils. Ne cite pas un JSP pour un sujet personnel : tous les encadrants lisent le compte rendu.</p>' : '');
@@ -6606,15 +6983,15 @@
   /** Écran d'une réunion ouvert : on relit les réunions toutes les 12 s, pour suivre ce qui est écrit sur le PC, la tablette ou le téléphone. */
   let reuLit = false;
   async function reuSuivre() {
-    const vu = (S.espaceEnc === 'reu' && S.dataR) || ((S.espaceEnc === 'asso' || S.mode === 'asso') && S.dataA && S.asoVue === 'reunions');
+    const vu = (S.espaceEnc === 'reu' && S.dataR) || (S.espaceEnc === 'ag' && S.dataAg) || ((S.espaceEnc === 'asso' || S.mode === 'asso') && S.dataA && S.asoVue === 'reunions');
     if (reuLit || !vu || !S.code || S.em && S.em.verrou || apercuU || enCours || S.outbox.length || S.reuSale || document.visibilityState !== 'visible' || !navigator.onLine) return;
     reuLit = true; const code = S.code;
     try {
       const r = await appel('reu.sync', null, 'asso');
       if (!r.ok || S.code !== code || S.outbox.length || S.reuSale || S.em && S.em.verrou) return;
-      const av = JSON.stringify([S.dataR || null, S.dataA ? S.dataA.reunions || null : null]);
-      if (r.reu) S.dataR = r.reu; if (S.dataA && r.reunions) S.dataA.reunions = r.reunions;
-      if (JSON.stringify([S.dataR || null, S.dataA ? S.dataA.reunions || null : null]) !== av) { sauver(); rendreFond(); }
+      const av = JSON.stringify([S.dataR || null, S.dataA ? S.dataA.reunions || null : null, S.dataAg || null, S.dataConf || null]);
+      if (r.reu) S.dataR = r.reu; if (S.dataA && r.reunions) S.dataA.reunions = r.reunions; if (r.ag) S.dataAg = r.ag; if (r.confie) S.dataConf = r.confie;
+      if (JSON.stringify([S.dataR || null, S.dataA ? S.dataA.reunions || null : null, S.dataAg || null, S.dataConf || null]) !== av) { sauver(); rendreFond(); }
     } catch (e) { } finally { reuLit = false; }
   }
   setInterval(reuSuivre, 12000);
@@ -6622,16 +6999,16 @@
 
   /* ---------- Réunions de l'association (onglet de l'espace Asso) ---------- */
   function asoVueReunions() {
-    const o = S.asoOuvre, L = AD().reunions || []; if (o && (o.m === 'feuille' || o.m === 'odj' || o.m === 'pv')) { const x = L.find(k => k.id === o.id); if (x) return o.m === 'odj' ? reuVueOdj(x) : o.m === 'pv' ? reuVuePv(x) : reuVueFeuille(x); S.asoOuvre = null; }
+    const o = S.asoOuvre, L = AD().reunions || []; if (o && (o.m === 'feuille' || o.m === 'odj' || o.m === 'pv' || o.m === 'rep')) { const x = L.find(k => k.id === o.id); if (x) return o.m === 'odj' ? reuVueOdj(x) : o.m === 'pv' ? reuVuePv(x) : o.m === 'rep' && x.type === 'ag' ? reuVueRep(x) : reuVueFeuille(x); S.asoOuvre = null; }
     return emBandeau() + '<div class="bloc"><h3>Assemblées et bureau</h3>' + (L.map(x => aLigne(esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Réunion du bureau')), reuLong(x.date) + ' à ' + esc(x.heure) + ' · ' + reuNbPts(x), reuBadgeF(x), 'rxvoir', ' data-m="odj" data-id="' + x.id + '"')).join('') || '<p class="petit">Aucune réunion pour le moment.' + (aPres() ? ' Choisis la date, puis écris l\'ordre du jour et le détail de chaque point.' : '') + '</p>') + (aPres() ? '<div class="btns"><button class="btn principal" data-act="rxcreer" data-t="ag">Préparer une assemblée générale</button><button class="btn contour" data-act="rxcreer" data-t="com">Préparer une réunion du bureau</button></div>' : '') + '</div><p class="petit">Statuts : une assemblée par an, convoquée au moins 15 jours avant ; une réunion du bureau par an au moins, convoquée 7 jours avant.</p>';
   }
   const reuNbPts = x => { const n = (x.points || []).length; return n ? n + ' point' + (n > 1 ? 's' : '') + ' à l\'ordre du jour' : 'ordre du jour à préparer'; };
   const reuOdjFige = x => x.feuille === 'Close' || x.feuille === 'Attente secrétaire';
   function reuVueOdj(x) {
     const P = x.points || [], ed = !aTres() && !reuOdjFige(x), pres = aPres();
-    return '<button class="btn lien" data-act="asoretour">‹ Réunions</button><div class="bloc"><div class="bloc-tete"><h3>' + esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Réunion du bureau')) + '</h3>' + reuBadgeF(x) + '</div><div>' + reuLong(x.date) + '</div><div class="petit">' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + '</div>' +
+    return '<button class="btn lien" data-act="asoretour">‹ Réunions</button>' + agEtapes(x, 'odj') + '<div class="bloc"><div class="bloc-tete"><h3>' + esc(x.titre || (x.type === 'ag' ? 'Assemblée générale' : 'Réunion du bureau')) + '</h3>' + reuBadgeF(x) + '</div><div>' + reuLong(x.date) + '</div><div class="petit">' + esc(x.heure) + (x.lieu ? ' · ' + esc(x.lieu) : '') + '</div>' +
       '<div class="btns"><button class="btn contour" data-act="rxvoir" data-m="feuille" data-id="' + x.id + '">Feuille d\'émargement</button><button class="btn contour" data-act="rxvoir" data-m="pv" data-id="' + x.id + '">Votes et procès-verbal</button></div>' + (pres && !reuOdjFige(x) ? '<div class="btns-l"><button class="btn lien" data-act="rxmodif" data-id="' + x.id + '">Modifier la réunion</button>' + ((x.signes || []).length ? '' : '<button class="btn lien" data-act="rxannul" data-id="' + x.id + '">Annuler la réunion</button>') + '</div>' : '') + '</div>' +
-      reuBlocConv(x, ed) + '<div class="bloc"><h3>Ordre du jour</h3>' + (P.map((p, i) => '<div class="rx-pt"><div class="rx-pt-h"><b>' + (i + 1) + '. ' + esc(p.titre) + '</b>' + (p.vote ? aBadge('attente', 'Vote') : '') + '</div>' + (p.qui ? '<div class="petit">Présenté par : ' + esc(p.qui) + '</div>' : '') + (p.detail ? '<p>' + esc(p.detail).replace(/\n/g, '<br>') + '</p>' : '') +
+      reuBlocConv(x, ed) + (x.type === 'com' ? '<div class="bloc"><div class="bloc-tete"><h3>Suivi des décisions</h3><span class="petit">rempli tout seul</span></div><p class="petit">Décisions du bureau et de l\'assemblée générale. Repris dans le procès-verbal.</p>' + dcBlocSuivi(dcSuivi(AD().decs || [], x), 'bur', aPres() && x.statut !== 'Terminée', x.id) + '</div>' : '') + '<div class="bloc"><h3>Ordre du jour</h3>' + (P.map((p, i) => '<div class="rx-pt"><div class="rx-pt-h"><b>' + (i + 1) + '. ' + esc(p.titre) + '</b>' + (p.vote ? aBadge('attente', 'Vote') : '') + '</div>' + (p.qui ? '<div class="petit">Présenté par : ' + esc(p.qui) + '</div>' : '') + (p.detail ? '<p>' + esc(p.detail).replace(/\n/g, '<br>') + '</p>' : '') +
         (ed ? '<div class="btns-l"><button class="btn lien" data-act="rxagpt" data-id="' + x.id + '" data-p="' + p.id + '">Modifier</button><button class="btn lien" aria-label="Monter le point ' + (i + 1) + '" data-act="rxagmv" data-s="-1" data-id="' + x.id + '" data-p="' + p.id + '"' + (i ? '' : ' disabled') + '>↑ Monter</button><button class="btn lien" aria-label="Descendre le point ' + (i + 1) + '" data-act="rxagmv" data-s="1" data-id="' + x.id + '" data-p="' + p.id + '"' + (i < P.length - 1 ? '' : ' disabled') + '>↓ Descendre</button></div>' : '') + '</div>').join('') || '<p class="petit">Aucun point pour le moment.</p>') +
       (ed ? '<div class="btns">' + (P.length ? '' : '<button class="btn principal" data-act="rxagmod" data-id="' + x.id + '">Partir d\'un ordre du jour type</button>') + '<button class="btn ' + (P.length ? 'principal' : 'contour') + '" data-act="rxagpt" data-id="' + x.id + '">Ajouter un point</button></div>' : '') + '</div>' + (x.type === 'ag' ? reuBlocProcu(x, ed) : gDecsEnCours().length ? '<div class="bloc"><h3>Décisions à suivre</h3>' + gDecsEnCours().map(gLigneDec).join('') + '</div>' : '') +
       (P.length ? '<div class="bloc"><h3>Documents</h3><div class="btns"><button class="btn contour" data-act="rxagpdf" data-id="' + x.id + '">PDF pour les membres</button><button class="btn contour" data-act="rxagpdf" data-d="1" data-id="' + x.id + '">PDF avec les détails</button></div><p class="petit">Le PDF pour les membres montre les titres, qui présente et les votes, sans les détails.</p></div>' : '') +
@@ -6652,14 +7029,14 @@
   const reuVoix = p => p.voix ? p.voix.p + ' pour, ' + p.voix.c + ' contre, ' + p.voix.a + ' abstention' + (p.voix.a > 1 ? 's' : '') + (p.voix.secret ? ' · bulletin secret' : '') + (p.voix.pres ? ' · président : ' + p.voix.pres.toLowerCase() : '') : '';
   function reuVuePv(x) {
     const P = x.points || [], pv = x.peutPv, vote = !aTres() && (x.date <= auj() || AD().test), V = x.votants || {}, manque = P.filter(p => p.vote && !p.res).length;
-    return '<button class="btn lien" data-act="rxvoir" data-m="odj" data-id="' + x.id + '">‹ La réunion</button><div class="bloc"><div class="bloc-tete"><h3>Votes et procès-verbal</h3>' + (x.pvLe ? aBadge('valide', 'PV du ' + aDateC(x.pvLe)) : '') + '</div><div>' + esc(x.nom) + '</div><div class="petit">' + (V.presents ? V.presents + ' votant' + (V.presents > 1 ? 's' : '') + ' présent' + (V.presents > 1 ? 's' : '') + (V.representes ? ' et ' + V.representes + ' par procuration' : '') + ', soit ' + V.voix + ' voix' : 'Personne n\'a encore signé la feuille') + '</div>' +
+    return '<button class="btn lien" data-act="rxvoir" data-m="odj" data-id="' + x.id + '">‹ La réunion</button>' + agEtapes(x, 'pv') + '<div class="bloc"><div class="bloc-tete"><h3>Votes et procès-verbal</h3>' + (x.pvLe ? aBadge('valide', 'PV du ' + aDateC(x.pvLe)) : '') + '</div><div>' + esc(x.nom) + '</div><div class="petit">' + (V.presents ? V.presents + ' votant' + (V.presents > 1 ? 's' : '') + ' présent' + (V.presents > 1 ? 's' : '') + (V.representes ? ' et ' + V.representes + ' par procuration' : '') + ', soit ' + V.voix + ' voix' : 'Personne n\'a encore signé la feuille') + '</div>' +
       '<p class="petit">' + (x.type === 'ag' ? 'Majorité des voix exprimées. À main levée, sauf si un quart des présents demande le bulletin secret.' : 'Il faut au moins 2 présents. Majorité des présents, la voix du président décide en cas d\'égalité. Bulletin secret si un membre le demande.') + '</p>' + (x.date > auj() && !AD().test ? '<p><b>Les votes s\'ouvrent le jour de la réunion.</b></p>' : '') +
       (x.type === 'com' && V.presents === 1 ? '<div class="alerte rouge">Un seul présent : le bureau ne peut pas délibérer.</div>' : '') + '</div>' +
       '<div class="bloc"><div class="bloc-tete"><h3>Séance</h3>' + (pv ? '<button class="btn lien" data-act="rxheures" data-id="' + x.id + '">' + (x.ouv ? 'Modifier' : 'Écrire les heures') + '</button>' : '') + '</div><p>' + (x.ouv ? 'Ouverte à ' + esc(x.ouv) + ', levée à ' + esc(x.lev) : '<span class="petit">Heures pas encore notées.</span>') + '</p></div>' +
       (P.length ? P.map((p, i) => '<div class="bloc"><div class="rx-pt-h"><b>' + (i + 1) + '. ' + esc(p.titre) + '</b>' + (p.res ? aBadge(p.res === 'Adopté' ? 'valide' : 'alerte-b', p.res) : p.vote ? aBadge('attente', 'Vote') : '') + '</div>' + (p.voix ? '<div class="petit">' + reuVoix(p) + '</div>' : '') + (p.delib ? '<p>' + esc(p.delib).replace(/\n/g, '<br>') + '</p>' : '') +
         (AD().decs || []).filter(k => k.pid === p.id).map(gLigneDec).join('') + (vote && (p.vote || p.res) || pv ? '<div class="btns-l">' + (vote && (p.vote || p.res) ? '<button class="btn lien" data-act="rxvote" data-id="' + x.id + '" data-p="' + p.id + '">' + (p.res ? 'Corriger le vote' : 'Saisir le vote') + '</button>' : '') + (pv ? '<button class="btn lien" data-act="rxdelib" data-id="' + x.id + '" data-p="' + p.id + '">' + (p.delib ? 'Modifier le texte' : 'Écrire ce qui a été dit') + '</button><button class="btn lien" data-act="asogdnv" data-r="' + x.id + '" data-p="' + p.id + '">Noter une décision</button>' : '') + '</div>' : '') + '</div>').join('') : '<div class="bloc"><p class="petit">Écris d\'abord l\'ordre du jour.</p></div>') +
       '<div class="bloc"><h3>Procès-verbal</h3>' + (pv ? '<p class="petit">' + (manque ? 'Il manque ' + manque + ' résultat' + (manque > 1 ? 's' : '') + ' de vote.' : !x.ouv ? 'Il manque les heures de la séance.' : 'Imprime-le, faites-le signer par le président et le secrétaire, puis mets-le dans le registre.') + '</p>' : '<p class="petit">Il est écrit par la secrétaire ou le président.</p>') +
-      '<div class="btns">' + (x.pvLe ? '<button class="btn ' + (pv ? 'contour' : 'principal') + '" data-act="rxpdf" data-q="pv" data-id="' + x.id + '">Ouvrir le PV</button>' : '') + (pv && P.length ? '<button class="btn principal" data-act="rxpv" data-id="' + x.id + '"' + (manque || !x.ouv ? ' disabled' : '') + '>' + (x.pvLe ? 'Refaire le PV' : 'Créer le PV en PDF') + '</button>' : '') + '</div></div>';
+      '<div class="btns">' + (x.pvLe ? '<button class="btn ' + (pv ? 'contour' : 'principal') + '" data-act="rxpdf" data-q="pv" data-id="' + x.id + '">Ouvrir le PV</button>' : '') + (pv && P.length ? '<button class="btn principal" data-act="rxpv" data-id="' + x.id + '"' + (manque || !x.ouv ? ' disabled' : '') + '>' + (x.pvLe ? 'Refaire le PV' : 'Créer le PV en PDF') + '</button>' : '') + '</div></div>' + agBlocPublier(x);
   }
   function rxPanPoint(x, p) {
     p = p || { titre: '', detail: '', qui: '', vote: false };
@@ -6672,7 +7049,7 @@
   function reuVueFeuille(x) {
     const s = x.signes || [], resp = reuResp(), n = c => s.filter(k => k.cat === c).length, att = x.feuille === 'Attente secrétaire', clos = x.feuille === 'Close', enc = x.type === 'enc';
     const L = { enc: enc ? 'Encadrants' : x.type === 'ag' ? 'Membres votants' : 'Bureau', jsp: 'JSP', inv: 'Invités' };
-    return (enc ? '<button class="btn lien" data-act="rxvoir" data-m="' + (x.statut === 'Terminée' ? 'seance' : 'prep') + '" data-id="' + x.id + '">‹ La réunion</button>' : '<button class="btn lien" data-act="rxvoir" data-m="odj" data-id="' + x.id + '">‹ La réunion</button>') +
+    return (enc ? '<button class="btn lien" data-act="rxvoir" data-m="' + (x.statut === 'Terminée' ? 'seance' : 'prep') + '" data-id="' + x.id + '">‹ La réunion</button>' : '<button class="btn lien" data-act="rxvoir" data-m="odj" data-id="' + x.id + '">‹ La réunion</button>' + agEtapes(x, 'feuille')) +
       '<div class="bloc"><div class="bloc-tete"><h3>Feuille d\'émargement</h3>' + reuBadgeF(x) + '</div><div>' + esc(x.nom) + '</div><div class="petit">' + (enc ? 'Encadrants uniquement' : x.type === 'ag' ? 'Encadrants, bureau, JSP et invités' : 'Bureau et invités') + '</div>' +
       (clos ? '<p>Signée par ' + (enc ? 'le responsable de la section (ou son remplaçant)' : 'le président') + ' et ' + esc(x.second) + '. Elle ne se modifie plus.</p><div class="btns"><button class="btn principal" data-act="rxpdf" data-q="feuille" data-id="' + x.id + '">Ouvrir le PDF</button></div>' :
         att ? '<p>' + (AD() && aSecr() ? 'Il manque ta signature.' : 'Il manque la signature de ' + esc(x.second) + '.') + '</p>' + (AD() && aSecr() ? '<div class="btns"><button class="btn principal" data-act="rxsigner2" data-id="' + x.id + '">Signer la feuille</button></div>' : '') :
@@ -6810,7 +7187,7 @@
       case 'rxouvrir': S.espaceEnc = 'reu'; S.reuO = null; haut(); break;
       case 'rxsection': S.espaceEnc = 'section'; vue = S.vue = 'accueil'; haut(); break;
       case 'rxretour': S.reuO = null; haut(); break;
-      case 'rxvoir': { const x = reuTrouver(id); if (!x) break; const m = el.getAttribute('data-m'); fermerPanneau(); if (x.type === 'enc') { S.espaceEnc = 'reu'; S.reuO = { m: m, id: id }; } else { S.asoVue = 'reunions'; S.asoOuvre = { m: m === 'odj' || m === 'pv' ? m : 'feuille', id: id }; } haut(); break; }
+      case 'rxvoir': { const x = reuTrouver(id); if (!x) break; const m = el.getAttribute('data-m'); fermerPanneau(); if (x.type === 'enc') { S.espaceEnc = 'reu'; S.reuO = { m: m, id: id }; } else { S.asoVue = 'reunions'; S.asoOuvre = { m: m === 'odj' || m === 'pv' || m === 'rep' ? m : 'feuille', id: id }; } haut(); break; }
       case 'rxagpt': { const x = reuTrouver(id); rxPanPoint(x, (x.points || []).find(p => p.id === el.getAttribute('data-p'))); break; }
       case 'rxagptok': { if (!asoV('titre')) return asoErreur('Écris le titre du point.'); op('reu.agpoint', { id: id, pid: el.getAttribute('data-p'), x: { titre: asoV('titre'), detail: asoV('detail'), qui: asoV('qui'), vote: !!asoV('vote') } }, 'Ordre du jour : ' + asoV('titre')); break; }
       case 'rxagsup': if (confirm('Supprimer ce point de l\'ordre du jour ?')) op('reu.agsuppr', { id: id, pid: el.getAttribute('data-p') }, 'Point supprimé'); break;
@@ -6867,7 +7244,7 @@
       case 'rxdecnv': asoPan('Noter une décision', aChamp('Ce qu\'on décide de faire', '<input name="quoi" maxlength="200">') + aChamp('Qui s\'en occupe ?', '<select name="uid"><option value="">— Choisir —</option>' + RD().encadrants.map(e => '<option value="' + esc(e.id) + '">' + esc(e.nom) + '</option>').join('') + '</select>') + aChamp('Pour le', '<input type="date" name="pour">') + '<div class="champ large btns-l"><button type="button" class="btn lien" data-act="rxdate" data-v="' + rxFin('mardi') + '">Mardi prochain</button><button type="button" class="btn lien" data-act="rxdate" data-v="' + rxFin('mois') + '">Fin du mois</button></div>' + aErr + aBoutons('rxdecok', 'Noter', ' data-id="' + id + '" data-r="' + el.getAttribute('data-r') + '"')); break;
       case 'rxdate': document.getElementById('fAso').elements.pour.value = v; break;
       case 'rxdecok': if (!asoV('quoi')) return asoErreur('Écris la décision.'); if (!asoV('uid')) return asoErreur('Choisis qui s\'en occupe.'); if (!asoV('pour')) return asoErreur('Choisis la date.'); op('reu.decision', { id: id, x: { rub: Number(el.getAttribute('data-r')), quoi: asoV('quoi'), uid: asoV('uid'), pour: asoV('pour') } }, 'Décision : ' + asoV('quoi')); break;
-      case 'rxdec': { const d = RD().decisions.find(k => k.id === id); ouvrirPanneau('<h2>' + esc(d.quoi) + '</h2><p class="petit">' + esc(d.qui) + ' · pour le ' + aDateC(d.pour) + (d.faite ? ' · faite le ' + aDateC(d.faite) : '') + '</p><div class="btns"><button class="btn ' + (d.faite ? 'contour' : 'vert') + '" data-act="rxdecf" data-v="' + (d.faite ? '0' : '1') + '" data-id="' + id + '">' + (d.faite ? 'Pas encore faite' : 'C\'est fait') + '</button>' + (RD().moi.resp ? '<button class="btn danger" data-act="rxdecs" data-id="' + id + '">Supprimer</button>' : '') + '</div>'); break; }
+      case 'rxdec': { const dd = dcTrouver('enc', id); if (dd) { dcPanneau(dd); break; } const d = RD().decisions.find(k => k.id === id); ouvrirPanneau('<h2>' + esc(d.quoi) + '</h2><p class="petit">' + esc(d.qui) + ' · pour le ' + aDateC(d.pour) + (d.faite ? ' · faite le ' + aDateC(d.faite) : '') + '</p><div class="btns"><button class="btn ' + (d.faite ? 'contour' : 'vert') + '" data-act="rxdecf" data-v="' + (d.faite ? '0' : '1') + '" data-id="' + id + '">' + (d.faite ? 'Pas encore faite' : 'C\'est fait') + '</button>' + (RD().moi.resp ? '<button class="btn danger" data-act="rxdecs" data-id="' + id + '">Supprimer</button>' : '') + '</div>'); break; }
       case 'rxdecf': op('reu.decfaite', { id: id, fait: v === '1' }, 'Décision'); break;
       case 'rxdecs': if (confirm('Supprimer cette décision ?')) op('reu.decsuppr', { id: id }, 'Décision supprimée'); break;
       case 'rxfin': { const x = reuTrouver(id); if (!confirm(x.statut === 'Terminée' ? 'Refaire le compte rendu avec tes notes ?' : 'Terminer la réunion ?\nLe compte rendu sera visible par tous les encadrants. Tu pourras encore le corriger.')) break; clearTimeout(rxMin); delete S.reuSale;
@@ -6892,7 +7269,7 @@
   /* ---------- Démarrage et synchro automatique ---------- */
   window.addEventListener('online', () => { horsLigne = false; traiterFile(); if (!S.outbox.length) synchroniser(); });
   window.addEventListener('offline', () => { horsLigne = true; majEtat(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { verifierVersion(); if (S.code) { if (S.outbox.length) traiterFile(); else synchroniser(); } } else { viderAuto(); sauver(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { alReprise(); verifierVersion(); if (S.code) { if (S.outbox.length) traiterFile(); else synchroniser(); } } else { viderAuto(); sauver(); } });
   window.addEventListener('pagehide', () => { viderAuto(); sauver(); });
   setInterval(() => {
     if (document.visibilityState !== 'visible' || !S.code || enCours) return;
