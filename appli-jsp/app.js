@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.APPLI_CONFIG || {};
-  const APP_V = '1.26.0'; // version de CE fichier, à garder égale à VERSION dans config.js
+  const APP_V = '1.27.0'; // version de CE fichier, à garder égale à VERSION dans config.js
   const APIS = { planning: CFG.API_PLANNING, fiche: CFG.API_FICHE, eval: CFG.API_EVAL, hab: CFG.API_HAB, asso: CFG.API_ASSO };
   const STOCK = CFG.STOCK || 'appliJSP.v1'; // la copie de test garde ses données à part
   const ST = { VAL: 'Validé', ATT: 'En attente de validation', REV: 'À revoir', BROU: 'Brouillon' };
@@ -564,13 +564,23 @@
     verifNouv(); alVerif();
   }
   /** Hauteur du bloc fixe (titre + bandeau) : sert à coller le mois juste en dessous. */
-  function majHaut() { const h = document.getElementById('haut'); if (h) { if (replie) h.classList.add('replie'); document.documentElement.style.setProperty('--hautH', h.offsetHeight + 'px'); } }
+  function majHaut() {
+    const h = document.getElementById('haut'); if (!h) return;
+    if (replie) h.classList.add('replie');
+    document.documentElement.style.setProperty('--hautH', h.offsetHeight + 'px');
+    // v1.27 : la hauteur suit l'en-tête pendant et après son repli (les titres de mois collés restent juste dessous)
+    if (h !== hautSuivi && window.ResizeObserver) {
+      if (!hautObs) hautObs = new ResizeObserver(() => { const x = document.getElementById('haut'); if (x) document.documentElement.style.setProperty('--hautH', x.offsetHeight + 'px'); });
+      if (hautSuivi) hautObs.unobserve(hautSuivi); hautObs.observe(h); hautSuivi = h;
+    }
+  }
+  let hautObs = null, hautSuivi = null;
   let replie = false; // v1.26 : le bandeau illustré se replie en barre rouge dès qu'on fait défiler
   window.addEventListener('scroll', () => {
     const y = window.scrollY, h = document.getElementById('haut'); if (!h || !h.querySelector('.entete.scene')) return;
     const v = replie ? y > 4 : y > 70; if (v === replie) return;
     if (v && document.documentElement.scrollHeight - window.innerHeight < 220) return; // page trop courte : on ne replie pas
-    replie = v; h.classList.toggle('replie', v); setTimeout(majHaut, 260);
+    replie = v; h.classList.toggle('replie', v); majHaut(); setTimeout(majHaut, 260); setTimeout(majHaut, 600);
   }, { passive: true });
   window.addEventListener('resize', majHaut);
 
@@ -1061,7 +1071,17 @@
     if (x) { cle = x.cle = uuid(); x.donnees = r.donnees; x.libelle = r.libelle; x.cree = new Date().toISOString(); }
     else { cle = uuid(); S.outbox.push({ cle: cle, action: r.action, donnees: r.donnees, libelle: r.libelle, module: r.module, meta: { onglet: oid, niveau: niv, auto: type }, cree: new Date().toISOString() }); }
     r.marquer(cle);
+    if (type === 'fiche') constaterFiche(oid, r.donnees.fiche);
     sauver(); majEtat(); majEtatsAuto(); traiterFile();
+  }
+  /** v1.27 : la fiche de suivi fait foi. Les encadrants présents sur la fiche sont notés disponibles ce soir-là ;
+   *  ceux qui s'étaient dits disponibles sans y être passent « Pas dispo » (pour le report dans GestJSP). */
+  function constaterFiche(oid, f) {
+    if (!f || !f.date || !S.data.leaders) return;
+    const don = { date: f.date, niveau: f.niveau, presents: (f.encadrants || []).filter(e => e.present || e.leader).map(e => e.nom) };
+    const j = S.outbox.findIndex(y => y.meta && y.meta.auto === 'dispoFiche' && y.meta.onglet === oid && !enVol.has(y.cle) && !y.essais);
+    if (j >= 0) { S.outbox[j].cle = uuid(); S.outbox[j].donnees = don; S.outbox[j].cree = new Date().toISOString(); }
+    else S.outbox.push({ cle: uuid(), action: 'dispo.constater', donnees: don, libelle: 'Encadrants présents ' + f.niveau + ' du ' + dFr(f.date), module: 'planning', meta: { onglet: oid, auto: 'dispoFiche' }, cree: new Date().toISOString() });
   }
   /** Une modification est arrivée pendant l'envoi : on renvoie l'état à jour. */
   function relancerAuto(op) {
@@ -1953,7 +1973,7 @@
   }
 
   /* ================= v1.7 : ACCUEIL « À FAIRE », SANTÉ, MISE DE CÔTÉ, ENTRETIENS, PROGRAMME ================= */
-  const VERSIONS_API = { asso: '1.8.0', planning: '1.13.0', fiche: '1.9.0', eval: '1.15.0', hab: '1.5.0' };
+  const VERSIONS_API = { asso: '1.8.0', planning: '1.14.0', fiche: '1.9.0', eval: '1.15.0', hab: '1.5.0' };
   const NOM_MODULE = { planning: 'Planning', fiche: 'Fiche de suivi', eval: 'Livret', livret: 'Livret', hab: 'Habillement', asso: 'Association' };
   function versionInf(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
   const enPause = jid => !!(S.dataE && S.dataE.pauses && S.dataE.pauses[jid]);
@@ -3001,7 +3021,7 @@
   /* =====================================================================
    * v1.17 — NOUVEAUTÉS DE LA VERSION (s'ouvre une fois par personne et par version, même sur la tablette partagée)
    * ===================================================================== */
-  const NOUV_V = '1.26', CLE_NOUV = 'appliJSP.nouveautes';
+  const NOUV_V = '1.27', CLE_NOUV = 'appliJSP.nouveautes';
   let nouvMontre = false;
   function nouvQui() { return S.mode === 'jsp' ? (S.espace && S.espace.jsp ? 'j' + (S.espace.jsp.id || S.espace.jsp.prenom) : '') : S.mode === 'asso' ? (S.dataA && S.dataA.moi ? 'a' + S.dataA.moi.nom : '') : (S.data && S.data.user ? 'u' + S.data.user.id : ''); }
   function nouvLu() { try { return JSON.parse(localStorage.getItem(CLE_NOUV) || '{}'); } catch (e) { return {}; } }
@@ -3021,7 +3041,12 @@
       [it('📌', 'Confié à toi', 'Une décision de réunion t\'est confiée ? Elle arrive en haut de ton accueil, en orange. Écris où tu en es, puis touche « C\'est fait » : c\'est repris à la réunion suivante.')].concat(seul ? [] : [nB, it('🏛️', 'L\'assemblée générale dans l\'appli', 'Convocation, ordre du jour, réponse « je viens » ou « absent », procuration (tu demandes, le membre accepte, tu signes au doigt) et procès-verbaux publiés : Plus ▸ Assemblée générale.')]).concat(bureau ? [
         it('🗂️', 'L\'espace Asso redessiné', '5 onglets avec Plus, qui regroupe le Dossier, la gestion et l\'exercice. « À traiter » en tête de l\'accueil, avec la prochaine assemblée.'),
         it('📋', 'Les réponses à l\'assemblée', 'Étape « Réponses » : qui vient, qui a donné procuration, liste nominative des JSP, relance en un geste. Le président publie le PV aux membres quand il est relu et signé.')] : []);
-    if (avant === '1.25' || jsp && avant) { ouvrirNouveautes(n26, puisVisite && !jsp && !seul && avant !== '1.25'); return; }
+    // v1.27 : disponibilités en trois états
+    const n27 = jsp || seul ? [] : [it('🙋', 'Dispo, Pas dispo… ou pas encore répondu', 'Chaque soir de cours, touche « Dispo » ou « Pas dispo ». Tant que tu n\'as rien touché, tu es « sans réponse » et l\'appli te le rappelle.')].concat(peda ? [
+      it('👀', 'Qui vient, qui ne vient pas', 'Plus ▸ Soirs et disponibilités : ✅ Dispo, ❌ Pas dispo et ⏳ Sans réponse pour chaque soir, avec un bouton pour relancer ceux qui n\'ont pas répondu.'),
+      it('🔔', 'Alerte quand quelqu\'un se retire', 'Un encadrant qui était disponible passe à « Pas dispo » pour un soir proche : tu es prévenu tout de suite.')] : []);
+    if (avant === '1.26') { if (n27.length) ouvrirNouveautes(n27, false); return; }
+    if (avant === '1.25' || jsp && avant) { ouvrirNouveautes(n27.concat(n26), puisVisite && !jsp && !seul && avant !== '1.25'); return; }
     const l = jsp ? [
       it('🎨', 'Un nouveau look', 'Ton espace est plus clair et plus lisible. Le thème sombre reste le réglage de départ ; tu peux agrandir le texte dans « Moi ».'),
       it('★', 'Qui mène ton cours', 'Dans « Cours », tu vois maintenant le leader de chaque cours à venir.')
@@ -3038,7 +3063,7 @@
       it('🗒️', 'Réunions d\'encadrement', 'Rappel par e-mail 7 jours avant, demande de points aux encadrants avec une date limite, remplaçant si tu es absent, horaires notés pendant la séance et compte rendu envoyé en PDF.'),
       it('💬', 'Avis pour les entretiens', 'Fiche du JSP ▸ Entretiens : « Demander des avis » aux encadrants qui le connaissent. Les avis restent privés.')
     ] : []);
-    ouvrirNouveautes(n26.concat(seul ? [] : l), puisVisite);
+    ouvrirNouveautes(n27.concat(n26, seul ? [] : l), puisVisite);
   }
   function ouvrirNouveautes(l, puisVisite) {
     const jsp = S.mode === 'jsp';
@@ -3053,7 +3078,7 @@
    * ===================================================================== */
   const CLE_AL = 'appliJSP.alertes', FB_V = '10.12.2';
   const AL_CATS = [['planning', '📅', 'Planning', 'Nouveau cours publié, cours modifié'], ['equipe', '🎯', 'Leader et appui', 'Tu es désigné(e) leader ou mis(e) en appui, rappel de préparation'],
-    ['dispos', '🙋', 'Disponibilités', 'Nouveau soir de cours, manque d\'encadrants'], ['carnet', '📓', 'Carnets de bord', 'Un JSP de ton niveau écrit dans son carnet'],
+    ['dispos', '🙋', 'Disponibilités', 'Nouveau soir de cours, manque d\'encadrants, relance, un encadrant se retire'], ['carnet', '📓', 'Carnets de bord', 'Un JSP de ton niveau écrit dans son carnet'],
     ['avis', '💬', 'Avis d\'entretien', 'On te demande ton avis sur un JSP'], ['reunion', '🗓️', 'Réunions d\'encadrement', 'Proposer tes points avant la réunion'], ['asso', '🏛️', 'Association', 'Convocation à l\'AG, procuration, procès-verbal publié'], ['decisions', '📌', 'Décisions', 'Une décision t\'est confiée, rappels avant la date et la réunion', true]];
   const alLoc = () => { try { return JSON.parse(localStorage.getItem(CLE_AL) || '{}') || {}; } catch (e) { return {}; } };
   const alSet = o => { const l = Object.assign(alLoc(), o); try { localStorage.setItem(CLE_AL, JSON.stringify(l)); } catch (e) { } return l; };
@@ -3425,12 +3450,26 @@
   function nivClasse(t) { const c = cyclesDe(t); return c.length === 1 ? NIVC[c[0]] || '' : c.length ? 'nm' : ''; }
   const dispos = () => LD().dispos || {};
   const estDispo = (d, nom) => (dispos()[d] || []).indexOf(nom) >= 0;
+  /** v1.27 : « Pas dispo » est noté ; sans réponse, on ne sait pas. */
+  const indispos = () => LD().indispos || {};
+  const estIndispo = (d, nom) => (indispos()[d] || []).indexOf(nom) >= 0 && !presentsSoir(d).includes(nom);
+  const etatDispo = (d, nom) => presentsSoir(d).indexOf(nom) >= 0 ? 'oui' : estIndispo(d, nom) ? 'non' : '';
+  /** Encadrants dont on attend une réponse (code actif dans l'appli). */
+  const encsAppli = () => LD().encs || ((S.data.listes || {}).encadrants || []);
+  function etatsSoir(d) {
+    const oui = presentsSoir(d), non = (indispos()[d] || []).filter(x => oui.indexOf(x) < 0);
+    return { oui: oui, non: non, sans: encsAppli().filter(x => oui.indexOf(x) < 0 && non.indexOf(x) < 0) };
+  }
   const jeSuisEncadrant = () => ((S.data.listes || {}).encadrants || []).indexOf(moi().nom) >= 0;
   const auPlanning = c => c && c.n && !c.cle && !c.envoi && c.date && (c.statut === ST.VAL || c.statut === ST.ATT);
   function coursDuSoir(d) { return coursAffiches().filter(c => c.date === d && auPlanning(c)); }
   function soirsAVenir() { const a = auj(); return [...new Set(coursAffiches().filter(c => c.date >= a && auPlanning(c)).map(c => c.date))].sort(); }
   function presentsSoir(d) { const s = new Set(dispos()[d] || []); coursDuSoir(d).forEach(c => equipeDe(c).forEach(x => s.add(x))); return [...s].sort((a, b) => a.localeCompare(b, 'fr')); }
-  function dispoLocale(d, nom, oui) { const L = LD(); if (!L.dispos) L.dispos = {}; const l = (L.dispos[d] || []).filter(x => x !== nom); if (oui) l.push(nom); L.dispos[d] = l; }
+  function dispoLocale(d, nom, oui) {
+    const L = LD(); if (!L.dispos) L.dispos = {}; if (!L.indispos) L.indispos = {};
+    const l = (L.dispos[d] || []).filter(x => x !== nom), n = (L.indispos[d] || []).filter(x => x !== nom);
+    (oui ? l : n).push(nom); L.dispos[d] = l; L.indispos[d] = n;
+  }
   const prenomInitiale = nom => { const p = String(nom || '').trim().split(/\s+/); return p.length < 2 ? p.join('') : p.slice(1).join(' ') + ' ' + p[0].charAt(0).toUpperCase() + '.'; };
   /** Ligne « équipe » d'une carte de cours. */
   function ligneEquipe(c) {
@@ -3452,24 +3491,34 @@
   /** Équipe complète, dans le détail d'un cours. */
   function blocEquipe(c) {
     const ap = appuisDe(c), nom = moi().nom, ligne = (x, r) => '<div class="eq-l"><span class="av">' + esc(initiales(x)) + '</span><span class="qui">' + esc(x) + (x === nom ? ' (toi)' : '') + '</span>' + r +
-      (c.date >= auj() ? (estDispo(c.date, x) ? '<span class="statut valide">disponible</span>' : '<span class="statut brouillon">dispo ?</span>') : '') + '</div>';
+      (c.date >= auj() ? { oui: '<span class="statut valide">disponible</span>', non: '<span class="statut revoir">pas dispo</span>', '': '<span class="statut brouillon">⏳ sans réponse</span>' }[etatDispo(c.date, x) || ''] : '') + '</div>';
     return '<div class="bloc equipe"><div class="bloc-tete"><h3>L\'équipe</h3><span class="petit">' + equipeDe(c).length + ' personne(s)</span></div>' +
       (c.leader ? ligne(c.leader, '<span class="statut attente">★ Leader</span>') : '<div class="petit">Pas encore de leader.</div>') + ap.map(x => ligne(x, '<span class="statut attente">En appui</span>')).join('') + '</div>';
+  }
+  /** v1.27 : qui est disponible ce soir-là, avec les noms (tous les encadrants le voient, dans le détail d'un cours). */
+  function blocDisposSoir(c) {
+    if (!S.data.leaders || !auPlanning(c) || c.date < auj()) return '';
+    const E = etatsSoir(c.date), nom = moi().nom, ch = (l, cls) => l.map(x => '<span class="chip ' + cls + '">' + (x === nom ? 'toi' : esc(prenomInitiale(x))) + '</span>').join('');
+    const nc = coursDuSoir(c.date).length;
+    return '<div class="bloc ds-bloc"><div class="bloc-tete"><h3>Encadrants ce soir-là</h3><span class="petit">' + (nc > 1 ? nc + ' cours ce soir' : dFr(c.date)) + '</span></div>' +
+      '<div class="ds-g"><div class="ds-t">✅ Dispo · ' + E.oui.length + '</div><div class="chips">' + (E.oui.length ? ch(E.oui, 'ds-oui') : '<span class="petit">Personne pour l\'instant.</span>') + '</div></div>' +
+      (E.non.length ? '<div class="ds-g"><div class="ds-t">❌ Pas dispo · ' + E.non.length + '</div><div class="chips">' + ch(E.non, 'ds-non') + '</div></div>' : '') +
+      (E.sans.length ? '<div class="ds-g"><div class="ds-t">⏳ Sans réponse · ' + E.sans.length + '</div><div class="chips">' + ch(E.sans, 'ds-sans') + '</div></div>' : '') + '</div>';
   }
   /** Bandeau d'un soir de cours dans le planning : mes disponibilités en un geste. */
   function barreSoir(d) {
     if (!S.data.leaders || !jeSuisEncadrant() || apercuU) return '';
-    const nom = moi().nom, on = estDispo(d, nom), cs = coursDuSoir(d), n = presentsSoir(d).length; if (!cs.length) return '';
+    const nom = moi().nom, et = etatDispo(d, nom), on = et === 'oui', non = et === 'non', cs = coursDuSoir(d), n = presentsSoir(d).length; if (!cs.length) return '';
     const lead = cs.some(c => c.leader === nom), A = LD().alerte || { seuil: 3, jours: 7 }, peu = n < A.seuil && joursAvant(d) <= A.jours;
     return '<div class="soir' + (on ? ' on' : '') + '"><div class="soir-t"><b>' + esc(Maj(dateLongue(d))) + '</b><span>' + cs.length + ' cours · ' + n + ' encadrant' + (n > 1 ? 's' : '') + ' disponible' + (n > 1 ? 's' : '') +
-      (peu ? ' · <span class="txt-rouge">il en faut ' + A.seuil + '</span>' : '') + (lead ? ' · tu es leader' : '') + '</span></div>' +
-      '<div class="dispo-sw" role="group" aria-label="Ma disponibilité le ' + esc(dFr(d)) + '"><button class="' + (on ? '' : 'on non') + '" data-act="dispo" data-d="' + d + '" data-v="0" aria-pressed="' + !on + '">Pas dispo</button>' +
+      (peu ? ' · <span class="txt-rouge">il en faut ' + A.seuil + '</span>' : '') + (lead ? ' · tu es leader' : '') + (!et ? ' · <span class="dispo-att">⏳ tu n\'as pas répondu</span>' : '') + '</span></div>' +
+      '<div class="dispo-sw' + (!et ? ' vide' : '') + '" role="group" aria-label="Ma disponibilité le ' + esc(dFr(d)) + '"><button class="' + (non ? 'on non' : '') + '" data-act="dispo" data-d="' + d + '" data-v="0" aria-pressed="' + non + '">Pas dispo</button>' +
       '<button class="' + (on ? 'on oui' : '') + '" data-act="dispo" data-d="' + d + '" data-v="1" aria-pressed="' + on + '">Dispo</button></div></div>';
   }
   function changerDispo(d, oui, confirme) {
     const nom = moi().nom, cs = coursDuSoir(d);
     if (oui) { dispoLocale(d, nom, true); ajouterOp('dispo.changer', { date: d, dispo: true }, 'Disponible le ' + dFr(d)); return; }
-    if (!estDispo(d, nom) && !cs.some(c => appuisDe(c).indexOf(nom) >= 0)) { if (!cs.some(c => c.leader === nom)) return; }
+    if (estIndispo(d, nom)) return;
     const lead = cs.filter(c => c.leader === nom);
     if (lead.length) {
       ouvrirPanneau('<h2>Tu es leader ce soir-là</h2><div class="petit">' + esc(lead.map(c => c.tranche + ' · ' + c.theme).join(', ')) + ' · ' + esc(dateLongue(d)) + '</div>' +
@@ -3488,23 +3537,42 @@
   /** Cours dont je suis leader sans avoir indiqué ma disponibilité (message bien visible à l'Accueil). */
   function leaderSansDispo() { if (!S.data.leaders) return []; const nom = moi().nom; return coursAffiches().filter(c => auPlanning(c) && c.date >= auj() && c.leader === nom && !estDispo(c.date, nom)).sort((a, b) => a.date.localeCompare(b.date)); }
   /** Soirs à venir (8 semaines) où je n'ai pas encore dit que j'étais disponible. */
-  function soirsSansReponse() { if (!S.data.leaders || !jeSuisEncadrant()) return []; const lim = plusJours(auj(), 56); return soirsAVenir().filter(d => d <= lim && presentsSoir(d).indexOf(moi().nom) < 0); }
+  function soirsSansReponse() { if (!S.data.leaders || !jeSuisEncadrant()) return []; const lim = plusJours(auj(), 56), nom = moi().nom; return soirsAVenir().filter(d => d <= lim && !etatDispo(d, nom)); }
   function vueMesDispos() {
     const l = soirsAVenir().filter(d => d <= plusJours(auj(), 84));
-    return '<p class="petit">Par défaut, tu es noté(e) « pas disponible ». Touche « Dispo » pour les soirs où tu peux venir. T\'inscrire à un cours te rend disponible.</p>' +
+    return '<p class="petit">Pour chaque soir, touche « Dispo » ou « Pas dispo » : Alexis voit qui vient, qui ne vient pas et qui n\'a pas encore répondu. T\'inscrire à un cours te rend disponible.</p>' +
       (l.length ? l.map(d => barreSoir(d) + '<div class="soir-cours">' + coursDuSoir(d).map(c => '<button class="mini-c" data-act="detail" data-n="' + c.n + '"><span class="niv-pt ' + nivClasse(c.tranche) + '"></span><b>' + esc(c.tranche) + '</b> ' + esc(c.theme) + '<small>' + ligneEquipe(c) + '</small></button>').join('') + '</div>').join('')
         : '<div class="vide">Aucun soir de cours au planning pour l\'instant.</div>');
   }
   /** Responsable pédagogique : les soirs à venir, qui est disponible, et ceux qui manquent d'encadrants. */
   function vueSoirs() {
     const A = LD().alerte || { seuil: 3, jours: 7 }, l = soirsAVenir().filter(d => d <= plusJours(auj(), 84));
-    return '<p class="petit">Disponibles = ceux qui ont dit « Dispo » ou qui sont inscrits à un cours du soir. Alerte sous ' + A.seuil + ' encadrants à ' + A.jours + ' jours.</p>' +
+    const moiN = moi().nom, rel = LD().relDispo || {}, ch = (l, cls) => l.map(x => '<span class="chip ' + cls + '">' + esc(prenomInitiale(x)) + '</span>').join('');
+    return '<p class="petit">✅ Dispo = a dit « Dispo » ou est inscrit à un cours du soir · ❌ a dit « Pas dispo » · ⏳ n\'a pas encore répondu. Alerte sous ' + A.seuil + ' encadrants à ' + A.jours + ' jours, et dès que quelqu\'un se retire d\'un soir proche.</p>' +
       (l.length ? l.map(d => {
         const p = presentsSoir(d), peu = p.length < A.seuil, proche = joursAvant(d) <= A.jours;
         return '<div class="bloc soir-b' + (peu && proche ? ' alerte-b' : '') + '"><div class="bloc-tete"><h3>' + esc(Maj(dateLongue(d))) + '</h3><span class="statut ' + (peu ? (proche ? 'revoir' : 'attente') : 'valide') + '">' + p.length + ' disponible' + (p.length > 1 ? 's' : '') + '</span></div>' +
           coursDuSoir(d).map(c => '<button class="mini-c" data-act="detail" data-n="' + c.n + '"><span class="niv-pt ' + nivClasse(c.tranche) + '"></span><b>' + esc(c.tranche) + '</b> ' + esc(c.theme) + '<small>' + ligneEquipe(c) + '</small></button>').join('') +
-          '<div class="chips">' + (p.length ? p.map(x => '<span class="chip">' + esc(prenomInitiale(x)) + '</span>').join('') : '<span class="petit">Personne pour l\'instant.</span>') + '</div></div>';
-      }).join('') : '<div class="vide">Aucun soir de cours au planning.</div>');
+          (() => {
+            const E = etatsSoir(d), aRel = E.sans.filter(x => x !== moiN), dejaRel = rel[d] === auj();
+            return '<div class="ds-g"><div class="ds-t">✅ Dispo · ' + E.oui.length + '</div><div class="chips">' + (E.oui.length ? ch(E.oui, 'ds-oui') : '<span class="petit">Personne pour l\'instant.</span>') + '</div></div>' +
+              (E.non.length ? '<div class="ds-g"><div class="ds-t">❌ Pas dispo · ' + E.non.length + '</div><div class="chips">' + ch(E.non, 'ds-non') + '</div></div>' : '') +
+              (E.sans.length ? '<div class="ds-g"><div class="ds-t">⏳ Sans réponse · ' + E.sans.length + '</div><div class="chips">' + ch(E.sans, 'ds-sans') + '</div>' +
+                (aRel.length ? (dejaRel ? '<div class="petit ds-rel">🔔 Relancés aujourd\'hui</div>' : '<button class="btn contour petit-btn ds-rel" data-act="dispxrel" data-d="' + d + '">🔔 Relancer ' + (aRel.length > 1 ? 'les ' + aRel.length + ' sans réponse' : prenomInitiale(aRel[0])) + '</button>') : '') + '</div>'
+                : '<div class="petit ds-ok">Tout le monde a répondu.</div>');
+          })() + '</div>';
+      }).join('') : '<div class="vide">Aucun soir de cours au planning.</div>') + blocSoirsPasses();
+  }
+  /** v1.27 : soirs passés, tels que la fiche de suivi les a constatés (pour le report des disponibilités dans GestJSP). */
+  function blocSoirsPasses() {
+    const P = LD().passes || {}, l = Object.keys(P).filter(d => d < auj() || P[d].fiche).sort().reverse(); if (!l.length) return '';
+    const ch = (x, cls) => x.map(n => '<span class="chip ' + cls + '">' + esc(prenomInitiale(n)) + '</span>').join('');
+    return '<h3 class="ds-passes">Soirs passés · pour GestJSP</h3><p class="petit">La fiche de suivi fait foi : les encadrants cochés présents sont notés disponibles, ceux qui s\'étaient dits disponibles sans être cochés passent « Pas dispo ».</p>' +
+      l.map(d => { const x = P[d];
+        return '<div class="bloc soir-b"><div class="bloc-tete"><h3>' + esc(Maj(dateLongue(d))) + '</h3><span class="statut ' + (x.fiche ? 'valide">📋 fiche ' + esc(x.niveaux.join(', ')) : 'attente">fiche non reçue') + '</span></div>' +
+          '<div class="ds-g"><div class="ds-t">' + (x.fiche ? '✅ Présents' : '✅ Se disaient dispo') + ' · ' + x.oui.length + '</div><div class="chips">' + (x.oui.length ? ch(x.oui, 'ds-oui') : '<span class="petit">Personne.</span>') + '</div></div>' +
+          (x.absents.length ? '<div class="ds-g"><div class="ds-t">⚠️ Dispo mais absents (corrigé) · ' + x.absents.length + '</div><div class="chips">' + ch(x.absents, 'ds-non') + '</div></div>' : '') + '</div>';
+      }).join('');
   }
 
   /* ----- Utilisation de « Mes cours » (responsable pédagogique) ----- */
@@ -3880,6 +3948,7 @@
       case 'dispo': changerDispo(el.getAttribute('data-d'), el.getAttribute('data-v') === '1'); return true;
       case 'dispoprevenir': { const d = el.getAttribute('data-d'), m = ((document.getElementById('prevMsg') || {}).value || '').trim(); fermerPanneau(); ajouterOp('dispo.prevenir', { date: d, message: m }, 'Prévenir Alexis (' + dFr(d) + ')'); return true; }
       case 'dispooui': { const d = el.getAttribute('data-d'); fermerPanneau(); changerDispo(d, true); return true; }
+      case 'dispxrel': { const d = el.getAttribute('data-d'), L = LD(); if (!L.relDispo) L.relDispo = {}; L.relDispo[d] = auj(); ajouterOp('dispo.relancer', { date: d }, 'Relance des disponibilités du ' + dFr(d)); rendre(); return true; }
       case 'dispoconf': { const d = el.getAttribute('data-d'); fermerPanneau(); changerDispo(d, false, true); return true; }
       case 'soirs': S.plusVue = 'soirs'; vue = S.vue = 'plus'; sauver(); rendre(); window.scrollTo(0, 0); return true;
       case 'mesdispos': S.plusVue = 'dispos'; vue = S.vue = 'plus'; sauver(); rendre(); window.scrollTo(0, 0); return true;
@@ -4222,7 +4291,7 @@
       '<dl>' + ligne('Lieu', c.lieu) + '' + ligne('JSP du jour', c.jspJour) +
       ligne('UV', c.uv) + ligne('Objectifs', c.objectifs) + ligne('Matériel', c.materiel) + ligne('Justification', c.justification) +
       ligne('Commentaires', c.commentaire) + (c.valideLe ? ligne('Validé le', quand(c.valideLe)) : '') + '</dl>' +
-      blocEquipe(c) +
+      blocEquipe(c) + blocDisposSoir(c) +
       (h.length ? '<div class="btns">' + h.join('') + '</div>' : '') +
       zoneLeader(c) + zoneAppui(c, true) +
       (c.n && !c.envoi && c.statut === ST.VAL && (monRole(c) || aRole('PEDA')) && c.leader ? '<div class="btns"><button class="btn contour" data-act="mcprep" data-n="' + c.n + '">📋 ' + (monRole(c) === 'leader' ? 'Préparer ce cours' : 'Voir la préparation') + '</button></div>' : '') +
@@ -4374,7 +4443,7 @@
         if (el.getAttribute('data-type') === 'act') { const nn = { n: el.getAttribute('data-n') }; if (!ouvrirLienAct(actLien(nn))) agirV118('activite', el); break; }
         if (el.getAttribute('data-type') === 'habillement' && (habOk() || S.dataE && S.dataE.echanges)) { habVue = 'demandes'; echArch = false; vue = S.vue = 'jsp'; jspVue = 'habillement'; sauver(); rendre(); window.scrollTo(0, 0); break; }
         if (el.getAttribute('data-type') === 'apc' && niveauxSuivis().length) { vue = S.vue = 'jsp'; jspVue = 'apc'; apcTous = false; sauver(); rendre(); window.scrollTo(0, 0); break; }
-        if (/^dispo/.test(el.getAttribute('data-type') || '')) { if (el.getAttribute('data-type') === 'dispo-alerte' && aRole('PEDA')) agirMC('soirs', el); else if (n && trouverCours(n) && trouverCours(n).leader === moi().nom) ouvrirDetail(n); else agirMC('mesdispos', el); break; }
+        if (/^dispo/.test(el.getAttribute('data-type') || '')) { if (/^dispo-(alerte|retrait)$/.test(el.getAttribute('data-type')) && aRole('PEDA')) agirMC('soirs', el); else if (n && trouverCours(n) && trouverCours(n).leader === moi().nom) ouvrirDetail(n); else agirMC('mesdispos', el); break; }
         if (el.getAttribute('data-type') === 'avis') { agirV125('avisliste', el); break; }
         if (n && trouverCours(n)) ouvrirDetail(n); break;
       case 'agenda': {

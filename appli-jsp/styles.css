@@ -1114,3 +1114,14 @@ input.sw:checked::after { left: 21px; }
 @keyframes b-note { 0% { transform: translate(0,6px); opacity: 0; } 20% { opacity: 1; } 100% { transform: translate(6px,-22px); opacity: 0; } }
 .b-note { animation: b-note 3.2s ease-out infinite; }
 @media (prefers-reduced-motion: reduce) { .b-scene * { animation: none !important; } }
+/* v1.27 — disponibilités en trois états */
+.dispo-sw button.on.non { background: #FEE2E2; color: #991B1B; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.dispo-sw.vide { box-shadow: inset 0 0 0 2px #F97316; }
+.dispo-att { color: #EA580C; font-weight: 700; }
+.ds-g { margin-top: 10px; }
+.ds-t { font-size: 13px; font-weight: 700; color: var(--gris); margin-bottom: 4px; }
+.chip.ds-oui { background: #D1FAE5; color: #065F46; }
+.chip.ds-non { background: #FEE2E2; color: #991B1B; }
+.chip.ds-sans { background: #FFEDD5; color: #9A3412; }
+.ds-rel { margin-top: 8px; }
+.ds-ok { margin-top: 8px; color: #047857; }
